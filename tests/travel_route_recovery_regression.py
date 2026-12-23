@@ -26,9 +26,17 @@ TravelNodeStub* pop(std::vector<TravelNodeStub*>& open) {
     __SELECTION__
     return currentNode;
 }
-struct Unit {};
+using uint32=unsigned;
+enum {MOVE_RUN};
+struct Unit {virtual ~Unit()=default;void* GetTransport(){return nullptr;} float GetSpeed(int){return 8;}};
+struct Player:Unit {unsigned GetLevel(){return 60;}unsigned GetMoney(){return 0;}bool isTaxiCheater(){return false;}};
+enum class TravelNodePathType {walk};
+struct TravelNodePath {TravelNodePathType getPathType(){return TravelNodePathType::walk;} std::vector<unsigned> getMaxLevelCreature(){return {};} };
+struct TravelNode {bool hasPathTo(TravelNode*){return false;} TravelNodePath* getPathTo(TravelNode*){return nullptr;}};
 struct WorldPosition {
     bool direct = false;
+    int getMapId()const{return 0;} bool isInWater()const{return false;}
+    float getPathLength(const std::vector<WorldPosition>& p){return float(p.size());}
     std::vector<WorldPosition> getPathFromPath(std::vector<WorldPosition> path, Unit*, int) { return path; }
     bool isPathTo(const std::vector<WorldPosition>&, float) { return direct; }
 };
@@ -40,6 +48,7 @@ struct TravelPath {
 struct { float spellDistance = 30; } sPlayerbotAIConfig;
 int mode = 0, cleanups = 0, lookups = 0;
 struct TravelNodeRoute {
+    std::vector<TravelNode*> getNodes(){return {};} float getTotalCost(Unit*,uint32){return 0;}
     bool isEmpty() { return mode == 1; }
     void cleanTempNodes() { ++cleanups; }
     TravelPath buildPath(const std::vector<WorldPosition>&, const std::vector<WorldPosition>&) {

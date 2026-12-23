@@ -49,6 +49,7 @@ struct PlayerbotAI{Player*bot;bool activity=true,focus=false,pvp=true,owned=fals
  bool HasActivePlayerMaster(){return owned;}Unit*GetUnit(ObjectGuid g){return rti&&rti->guid==g?rti:nullptr;}ObjectGuid Value(const char*){return order;}};
 #define AI_VALUE(type,key) (ai->rti?ai->rti->GetObjectGuid():ObjectGuid())
 #define PAI_VALUE(type,key) player->GetPlayerbotAI()->Value(key)
+struct RtiTargetValue{static bool IsTarget(Player* p,Unit* u){auto* a=p->GetPlayerbotAI();return a&&a->rti==u;}};
 struct AttackersValue{PlayerbotAI*ai;Player*bot;std::string qualifier;std::vector<Unit*>nearby;Player*master=nullptr;
  Player*GetMaster(){return master;}std::list<ObjectGuid>Calculate();static bool InCombat(Unit*,Player*,bool=true);static bool EngagedAlteracNpc(Unit*,Player*);
  static bool IsValid(Unit*,Player*,Player*=nullptr,bool=true,bool=true);static bool IgnoreTarget(Unit*,Player*){return false;}

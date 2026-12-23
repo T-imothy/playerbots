@@ -20,7 +20,7 @@ struct Creature:Unit{UnitAI native;UnitAI*AI(){return &native;}};
 struct Pet:Creature{unsigned stops=0;void AttackStop(){++stops;}};
 struct Player{Map map;Pet pet;Map*GetMap(){return &map;}Pet*GetPet(){return &pet;}};
 struct PlayerbotAI{bool move=true,stay=false;Unit target;bool CanMove(){return move;}bool HasStrategy(const char*,int){return stay;}int GetState(){return 0;}Unit*GetUnit(unsigned){return &target;}};
-struct Event{};
+struct Event{}; bool IsRiding(PlayerbotAI*){return false;}void TraceRideBlock(PlayerbotAI*,const char*){}
 struct MovementAction{PlayerbotAI*ai;Player*bot;std::string name;unsigned flees=0;
  std::string getName(){return name;}bool IsGenericRaidFleeBlocked();bool isPossible();bool isUseful();bool Flee(Unit*){++flees;return true;}};
 struct FleeAction:MovementAction{bool Execute(Event&);};struct FleeWithPetAction:MovementAction{bool Execute(Event&);};struct RunAwayAction:MovementAction{bool Execute(Event&);};

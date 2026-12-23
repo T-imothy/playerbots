@@ -53,7 +53,8 @@ struct GoalValue{int resets=0;void Reset(){++resets;}};
 struct Context{PosValue pos;GoalValue goal;int loaded=0;void Load(std::list<std::string>const&){++loaded;}
  template<class T>auto*GetValue(const char*){if constexpr(std::is_same_v<T,WarsongObjective>)return &goal;else return &pos;}};
 #define AI_VALUE(type,name) context->GetValue<type>(name)->Get()
-struct PlayerbotAI{Player bot;Context context;std::map<BotState,std::set<std::string>> strategies;
+struct PlayerbotAIConfig{bool IsPartyBotOnly(){return false;}static std::string FilterPartyBotStrategies(std::string s){return s;}}sPlayerbotAIConfig;
+struct PlayerbotAI{bool HasRealPlayerMaster(){return false;}Player bot;Context context;std::map<BotState,std::set<std::string>> strategies;
  Player*GetBot(){return &bot;}Context*GetAiObjectContext(){return &context;}
  void ClearStrategies(BotState s){strategies[s].clear();}
  void ChangeStrategy(std::string const&str,BotState s){std::istringstream in(str);std::string item;while(std::getline(in,item,',')){if(item.empty())continue;if(item[0]=='-')strategies[s].erase(item.substr(1));else strategies[s].insert(item.substr(1));}}

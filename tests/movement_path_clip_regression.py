@@ -12,7 +12,7 @@ if '--before-fix' in sys.argv:
     source = source.replace('> 125.0f * 125.0f', '> 125')
 classes = header[header.index('    enum class PathNodeType'):header.index('    //An stored A*')]
 methods = '\n'.join(block(source, marker) for marker in (
-    'bool TravelPath::cutTo', 'bool TravelPath::shouldMoveToNextPoint',
+    'size_t RideLimit(', 'bool TravelPath::cutTo(size_t', 'bool TravelPath::cutTo(PathNodePoint', 'bool TravelPath::shouldMoveToNextPoint',
     'std::vector<PathNodePoint>::iterator TravelPath::getNextPoint', 'void TravelPath::ClipPath'))
 code = r'''
 #include <algorithm>
@@ -25,7 +25,7 @@ code = r'''
 #include <map>
 #include <sstream>
 #include <vector>
-using uint32=uint32_t;using uint8=uint8_t;
+constexpr float INTERACTION_DISTANCE=5;using uint32=uint32_t;using uint8=uint8_t;
 #define MANGOS_ASSERT(x) assert(x)
 struct Unit {float x=0,y=0,z=0;unsigned map=489;bool dead=false;
  bool IsDead(){return dead;}unsigned GetLevel(){return 60;}float GetAttackDistance(Unit*){return 4;}

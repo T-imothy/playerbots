@@ -32,7 +32,7 @@ struct Targets{unsigned unit=0,corpse=0;unsigned getUnitTargetGuid(){return unit
 constexpr uint32 SPELL_STATE_FINISHED=7;
 struct Spell{SpellEntry* m_spellInfo=nullptr;Targets m_targets;bool finished=false;uint32 getState(){return finished ? SPELL_STATE_FINISHED : 0;}};
 struct Unit{virtual ~Unit()=default;unsigned guid=0,hp=100,maxhp=100,map=533,instance=1,phase=1,absorb=0;
- bool alive=true,world=true,friendly=true,reach=true,fullHealWound=false;float distance=0,damage=0;int healing=0;
+ bool los=true;bool HasAura(unsigned){return false;}bool alive=true,world=true,friendly=true,reach=true,fullHealWound=false;float distance=0,damage=0;int healing=0;
  mutable unsigned attackerReads=0;std::vector<Unit*> attackers;
  virtual bool IsPlayer(){return false;}unsigned GetHealth()const{return hp;}unsigned GetMaxHealth()const{return maxhp;}
  float GetHealthPercent()const{return maxhp?100.f*hp/maxhp:0;}ObjectGuid GetObjectGuid(){return guid;}
@@ -77,7 +77,8 @@ struct PlayerbotAI{Player* bot;bool lootPossible=false;std::map<unsigned,Unit*> 
  else if constexpr(std::is_same_v<T,LootObject>)return {lootPossible};
  else return key=="focus heal targets"?focused:nearest;}
 };
-struct Facade{bool IsFriendlyTo(Unit*,Unit* u){return u&&u->friendly;}bool IsAlive(Unit* u){return u&&u->alive;}
+struct NetherspiteFightStrategy{static NetherspiteFightStrategy* Get(PlayerbotAI*){return nullptr;}};
+struct Facade{bool IsWithinLOSInMap(Unit*,Unit*u){return u->los;}bool IsFriendlyTo(Unit*,Unit* u){return u&&u->friendly;}bool IsAlive(Unit* u){return u&&u->alive;}
  float GetDistance2d(Unit*,Unit* u){return u->distance;}}sServerFacade;
 struct Config{unsigned almostFullHealth=95,lowMana=20,criticalHealth=20,lowHealth=50;}sPlayerbotAIConfig;
 struct SpellEntryPredicate{virtual bool Check(const SpellEntry*)=0;};

@@ -19,12 +19,13 @@ struct Player:Unit{Group* group=nullptr;Group* GetGroup(){return group;}''')
  bool HasAura(std::string name,Unit* u,bool,bool){return u&&u->ownAuras[name];}
  bool HasMyAura(std::string name,Unit* u){return u&&u->ownAuras[name];}''')
     common=common.replace('struct Facade{', '''struct Facade{
- bool IsDistanceLessOrEqualThan(float a,float b){return a<=b;}bool IsAlive(Unit* u){return u->alive;}''')
+ bool IsWithinLOSInMap(Unit*,Unit*){return true;}bool IsDistanceLessOrEqualThan(float a,float b){return a<=b;}bool IsAlive(Unit* u){return u->alive;}''')
     common=common.replace('struct Config{float lowHealth=40;}', 'struct Config{float lowHealth=40,mediumHealth=50,sightDistance=75,aoeRadius=10;}')
     declarations=r'''
 enum{SPELL_AURA_PERIODIC_DAMAGE,SPELL_AURA_MOD_HEALING_PCT};
 namespace BotState{constexpr int BOT_STATE_COMBAT=1;}
 struct WorldLocation{float coord_x=0,coord_y=0;};
+struct NetherspiteFightStrategy{static NetherspiteFightStrategy* Get(PlayerbotAI*){return nullptr;}};
 struct ThreatManager{};
 struct RtiTargetValue{static int GetRtiIndex(std::string s){return s=="none"?-1:0;}};
 struct FindTargetStrategy{PlayerbotAI* ai;Unit* result=nullptr;FindTargetStrategy(PlayerbotAI* a):ai(a){}

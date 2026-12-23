@@ -63,6 +63,7 @@ struct PlayerbotAI {Player*bot;bool real=false,healer=false,tank=false,dungeon=t
 };
 struct Config{float sightDistance=60;}sPlayerbotAIConfig;
 struct PossibleTargetsValue {
+ static bool IsHiddenFrom(Unit*,Unit*){return false;}
  static bool IsValid(Unit*u,Player*,bool ignoreLos){return u&&u->world&&u->alive&&u->attackable&&u->freeAttack&&!u->friendly;}
 };
 struct ServerFacade{bool IsFriendlyTo(Unit*u,Player*){return u->friendly;}}sServerFacade;
@@ -577,7 +578,7 @@ for era,realm in (('ZERO','classic'),('ONE','tbc'),('TWO','wotlk')):
             expected['boss_svala.cpp']=['27281','48278','pSummoned->CastSpell(pSummoned, SPELL_PARALIZE',
                 'DoCastSpellIfCan(m_creature, SPELL_SUMMON_CHANNELER_1']
             expected['boss_lord_marrowgar.cpp']=['36619','38711','38712','69065','target->CastSpell(target, 69062',
-                'playerTarget = m_creature->GetSpawner()', 'playerTarget->RemoveAurasDueToSpell(SPELL_IMPALED)']
+                'playerTarget = m_creature->GetSpawner()', 'playerTarget->RemoveAurasByCasterSpell(SPELL_IMPALED, m_creature->GetObjectGuid())']
             expected['boss_anomalus.cpp']=['26918','47748','SummonedCreatureJustDied','RemoveAurasDueToSpell(SPELL_RIFT_SHIELD)']
             expected['boss_nadox.cpp']=['30176','56151','pSummoned->CastSpell(pSummoned, SPELL_GUARDIAN_AURA']
             expected['ahnkahet.h']=['29309','30173']
