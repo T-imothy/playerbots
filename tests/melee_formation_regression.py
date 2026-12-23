@@ -86,7 +86,7 @@ WorldLocation Formation::NullLocation;
 struct WorldPosition{Unit*unit;WorldPosition(Unit*u):unit(u){}
  float getAngleTo(WorldLocation p){return std::atan2(p.coord_y-unit->y,p.coord_x-unit->x);}};
 struct Facade{bool IsAlive(Unit*u){return u&&u->alive;}}sServerFacade;
-struct Config{float spellDistance=30,shootDistance=30,fleeDistance=10,healDistance=40,followDistance=1.5f,
+struct Config{float lootDistance=20,spellDistance=30,shootDistance=30,fleeDistance=10,healDistance=40,followDistance=1.5f,
  sightDistance=60,raidFollowDistance=5,wanderMinDistance=5,wanderMaxDistance=10;}sPlayerbotAIConfig;
 bool RaidRestInProgress(PlayerbotAI*){return false;}
 #define AI_VALUE(T,N) ai->GetAiObjectContext()->GetValue<T>(N)->Get()
