@@ -1100,14 +1100,7 @@ TravelState TravelTarget::GetTravelState() {
 
 void TravelMgr::Clear()
 {
-#ifndef MANGOSBOT_ZERO
-    sObjectAccessor.ExecuteOnAllPlayers([this](Player* plr) { TravelMgr::SetNullTravelTarget(plr); });
-#else
-    HashMapHolder<Player>::ReadGuard g(HashMapHolder<Player>::GetLock());
-    HashMapHolder<Player>::MapType& m = sObjectAccessor.GetPlayers();
-    for (HashMapHolder<Player>::MapType::iterator itr = m.begin(); itr != m.end(); ++itr)
-        TravelMgr::SetNullTravelTarget(itr->second);
-#endif
+    // The destructor also calls Clear after the player registry can be gone.
     for (auto& [purpose, entries] : destinationMap)
         for (auto& [id, dests] : entries)
             for (auto& dest : dests)
@@ -1337,7 +1330,17 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
     if (!sTravelMgr.destinationMap.empty())
         return;
 
-    // Clearing store (for reloading case)
+    // Detach live players while the registry exists, before releasing their destinations.
+#ifndef MANGOSBOT_ZERO
+    sObjectAccessor.ExecuteOnAllPlayers([this](Player* plr) { TravelMgr::SetNullTravelTarget(plr); });
+#else
+    {
+        HashMapHolder<Player>::ReadGuard g(HashMapHolder<Player>::GetLock());
+        HashMapHolder<Player>::MapType& m = sObjectAccessor.GetPlayers();
+        for (HashMapHolder<Player>::MapType::iterator itr = m.begin(); itr != m.end(); ++itr)
+            TravelMgr::SetNullTravelTarget(itr->second);
+    }
+#endif
     Clear();
 
     sLog.outString("Loading trainable spells.");
