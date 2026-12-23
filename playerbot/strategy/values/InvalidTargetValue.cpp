@@ -6,6 +6,7 @@
 #include "playerbot/strategy/actions/DungeonActions.h"
 #include "playerbot/strategy/actions/BlackwingLairDungeonActions.h"
 #include "PossibleAttackTargetsValue.h"
+#include "PossibleTargetsValue.h"
 #include "EnemyPlayerValue.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
@@ -29,6 +30,12 @@ bool InvalidTargetValue::Calculate()
     if (qualifier == "current target")
     {
         if (target->GetObjectGuid() != bot->GetSelectionGuid())
+        {
+            return true;
+        }
+
+        // Lose the selection when the target vanishes in stealth/invisibility
+        if (PossibleTargetsValue::IsHiddenFrom(target, bot))
         {
             return true;
         }

@@ -528,6 +528,12 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 #endif
     }
 
+    auto addConserveMana = [&]()
+    {
+        if (combatEngine->ContainsStrategy(STRATEGY_TYPE_HEAL))
+            combatEngine->addStrategy("conserve mana");
+    };
+
     if (facade->IsRealPlayer() || sRandomPlayerbotMgr.IsFreeBot(player))
 	{
         combatEngine->addStrategy("roll");
@@ -593,10 +599,12 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         // remove threat for now
         //engine->removeStrategy("threat");
 
+        addConserveMana();
         combatEngine->ChangeStrategy(sPlayerbotAIConfig.randomBotCombatStrategies);
     }
     else
     {
+        addConserveMana();
         combatEngine->ChangeStrategy(sPlayerbotAIConfig.combatStrategies);
     }
 
@@ -887,6 +895,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
                 nonCombatEngine->addStrategy("dps assist");
             }
 
+            if (!sPlayerbotAIConfig.IsPartyBotOnly() || !facade->HasRealPlayerMaster())
             nonCombatEngine->addStrategy("dksquest");
 
             break;
@@ -915,11 +924,17 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         if (master && !master->GetPlayerbotAI())
         {
             const char* wanderFollow = sPlayerbotAIConfig.useWanderAsDefaultFollowStrategy ? "wander" : "follow";
+            if (sPlayerbotAIConfig.IsPartyBotOnly() && facade->HasRealPlayerMaster())
+                nonCombatEngine->addStrategies("racials", "nc", "food", wanderFollow, "default", "quest", "loot", "collision", "buff", "mount", NULL);
+            else
             nonCombatEngine->addStrategies("racials", "nc", "food", wanderFollow, "default", "quest", "loot", "gather", "duel", "emote", "buff", "mount", NULL);
         }
         else
         {
             const char* wanderFollow = sPlayerbotAIConfig.useWanderAsDefaultFollowStrategy ? "wander" : "follow";
+            if (sPlayerbotAIConfig.IsPartyBotOnly() && facade->HasRealPlayerMaster())
+                nonCombatEngine->addStrategies("racials", "nc", "food", wanderFollow, "default", "quest", "loot", "collision", "buff", "mount", NULL);
+            else
             nonCombatEngine->addStrategies("racials", "nc", "food", wanderFollow, "default", "quest", "loot", "gather", "duel", "emote", "buff", "mount", NULL);
         }
     }
@@ -937,7 +952,9 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     if (!player->InBattleGround() && sPlayerbotAIConfig.jumpFollow)
         nonCombatEngine->addStrategy("follow jump");
 
-    if ((facade->IsRealPlayer() || sRandomPlayerbotMgr.IsFreeBot(player)) && !player->InBattleGround())
+    const bool partyBotMaster = sPlayerbotAIConfig.IsPartyBotOnly() && facade->HasRealPlayerMaster();
+
+    if (!partyBotMaster && (facade->IsRealPlayer() || sRandomPlayerbotMgr.IsFreeBot(player)) && !player->InBattleGround())
     {   
         Player* master = facade->GetMaster();
 
@@ -1028,7 +1045,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     }
     else
     {
-        nonCombatEngine->ChangeStrategy(sPlayerbotAIConfig.nonCombatStrategies);
+        nonCombatEngine->ChangeStrategy(partyBotMaster ? PlayerbotAIConfig::FilterPartyBotStrategies(sPlayerbotAIConfig.nonCombatStrategies) : sPlayerbotAIConfig.nonCombatStrategies);
     }
 
     // Battleground switch

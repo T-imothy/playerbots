@@ -8,6 +8,7 @@
 #include "Grids/CellImpl.h"
 #include "NearestUnitsValue.h"
 #include "playerbot/TravelMgr.h"
+#include "playerbot/strategy/values/QuestValues.h"
 
 using namespace ai;
 using namespace MaNGOS;
@@ -55,12 +56,17 @@ void PossibleRpgTargetsValue::FindUnits(std::list<Unit*> &targets)
 bool PossibleRpgTargetsValue::AcceptUnit(Unit* unit)
 {
     TravelTarget* travelTarget = context->GetValue<TravelTarget*>("travel target")->Get();
+    const int32 travelEntry = travelTarget->GetEntry();
 
-    if (travelTarget->GetDestination() && travelTarget->GetDestination()->GetEntry() == unit->GetEntry())
+    // A destination without creature or object has entry 0, which is also the entry of every player
+    if (travelEntry && travelEntry == (int32)unit->GetEntry())
         return true;
 
     if (sServerFacade.IsHostileTo(unit, bot) || dynamic_cast<Player*>(unit))
         return false;
+
+    if (CanUseItemOn::HasQuestItemForEntry(bot->GetPlayerbotAI(), (int32)unit->GetEntry()))
+        return true;
 
 	if (unit->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPIRITHEALER))
 		return false;

@@ -95,6 +95,14 @@ bool PossibleTargetsValue::IsAttackable(Unit* target, Player* player)
            player->CanAttack(target);
 }
 
+bool PossibleTargetsValue::IsHiddenFrom(Unit* target, Player* player)
+{
+    if (target->GetVisibility() == VISIBILITY_ON)
+        return false;
+
+    return !target->IsVisibleForOrDetect(player, player->GetCamera().GetBody(), true);
+}
+
 bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos)
 {
     // If the target is available
@@ -118,6 +126,11 @@ bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos)
 
         // If the target can't be attacked
         if (!IsAttackable(target, player))
+        {
+            return false;
+        }
+
+        if (IsHiddenFrom(target, player))
         {
             return false;
         }

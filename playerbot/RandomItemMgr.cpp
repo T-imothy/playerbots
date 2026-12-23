@@ -335,6 +335,15 @@ bool RandomItemMgr::CanEquipItem(BotEquipKey key, ItemPrototype const* proto)
         requiredLevel = GetMinLevelFromCache(proto->ItemId);
     }
     if (!requiredLevel)
+    {
+        // World-drop items frequently have RequiredLevel 0 and no quest source,
+        // so the info cache has no minLevel for them either. Fall back to the
+        // item level instead of rejecting the item outright: otherwise items
+        // like the low-level green bows (needed by warriors/rogues for the
+        // "shoot" pull) can never enter the equipment cache.
+        requiredLevel = proto->ItemLevel;
+    }
+    if (!requiredLevel)
         return false;
 
     return true;
@@ -1460,6 +1469,16 @@ void RandomItemMgr::BuildItemInfoCache()
 
                 // Make wand useful
                 if (!statW && cacheInfo->slot == EQUIPMENT_SLOT_RANGED && proto->SubClass == ITEM_SUBCLASS_WEAPON_WAND && (clazz == CLASS_PRIEST || clazz == CLASS_MAGE || clazz == CLASS_WARLOCK))
+                    statW = 1;
+
+                // Make a stat-less ranged weapon useful: warriors and rogues need a
+                // bow/gun/crossbow (or thrown) for the "shoot" pull, and low-level
+                // ones usually carry no stats at all, so they would weigh 0 and
+                // never enter the equipment cache.
+                if (!statW && cacheInfo->slot == EQUIPMENT_SLOT_RANGED &&
+                    (proto->SubClass == ITEM_SUBCLASS_WEAPON_BOW || proto->SubClass == ITEM_SUBCLASS_WEAPON_GUN ||
+                     proto->SubClass == ITEM_SUBCLASS_WEAPON_CROSSBOW || proto->SubClass == ITEM_SUBCLASS_WEAPON_THROWN) &&
+                    (clazz == CLASS_WARRIOR || clazz == CLASS_ROGUE || clazz == CLASS_HUNTER))
                     statW = 1;
 
                 // Random properties
@@ -3368,9 +3387,24 @@ void RandomItemMgr::BuildEquipCache()
     }
     else
     {
-        uint64 total = uint64(MAX_CLASSES * 3 * maxLevel * EQUIPMENT_SLOT_END * ITEM_QUALITY_ARTIFACT);
-        sLog.outString("Building equipment cache for %d classes, %d specs, %d levels, %d slots, %d quality from %d items (%zu total)",
-                MAX_CLASSES, MAX_STAT_SCALES, maxLevel, EQUIPMENT_SLOT_END, ITEM_QUALITY_ARTIFACT, sItemStorage.GetMaxEntry(), total);
+        // The loop below steps the bar once per class spec, level, slot and quality
+        uint32 classSpecs = 0;
+        for (uint8 clazz = CLASS_WARRIOR; clazz < MAX_CLASSES; ++clazz)
+        {
+            if (!((1 << (clazz - 1)) & CLASSMASK_ALL_PLAYABLE) || !sChrClassesStore.LookupEntry(clazz))
+                continue;
+
+            for (uint32 spec = 1; spec <= MAX_STAT_SCALES; ++spec)
+            {
+                if (m_weightScales[spec].info.id && m_weightScales[spec].info.classId == clazz)
+                    ++classSpecs;
+            }
+        }
+
+        uint32 qualities = ITEM_QUALITY_ARTIFACT - ITEM_QUALITY_POOR + 1;
+        size_t total = size_t(classSpecs) * maxLevel * EQUIPMENT_SLOT_END * qualities;
+        sLog.outString("Building equipment cache for %d class specs, %d levels, %d slots, %d qualities from %d items (%zu total)",
+                classSpecs, maxLevel, EQUIPMENT_SLOT_END, qualities, sItemStorage.GetMaxEntry(), total);
 
         BarGoLink bar(total);
         RandomItemList tabardsList;
@@ -3451,6 +3485,13 @@ void RandomItemMgr::BuildEquipCache()
                                     continue;
 
                                 uint32 minLevel = GetMinLevelFromCache(itemId);
+                                if (!minLevel)
+                                {
+                                    // No required level and no quest source (common for
+                                    // world drops): use the item level as a proxy, otherwise
+                                    // the level band below drops the item at every level.
+                                    minLevel = proto->ItemLevel;
+                                }
                                 // skip higher level (e.g. quest rewards)
                                 if (minLevel > level)
                                     continue;

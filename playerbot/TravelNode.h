@@ -45,6 +45,11 @@ namespace ai
 {
     class WorldPosition;
 
+    // TransportTeleportType in effect for this bot: a per-bot override (set by the transport tests
+    // through RandomPlayerbotMgr) wins over AiPlayerbot.TransportTeleportType. Stored as mode + 1 so
+    // 0 still means "no override".
+    uint32 TransportMode(PlayerbotAI* ai);
+
     //A connection between two nodes. 
     class TravelNodePath
     {
@@ -82,6 +87,8 @@ namespace ai
         //Setters
         void setComplete(bool complete1) { complete = complete1; }
         void setPath(std::vector<WorldPosition> path1) { path = path1; }
+        void setDistance(float distance1) { distance = distance1; }
+        void setExtraCost(float extraCost1) { extraCost = extraCost1; }
         void setPathAndCost(std::vector<WorldPosition> path1, float speed) { setPath(path1); calculateCost(true); extraCost = distance / speed; }
         //void setPortal(bool portal1, uint32 portalId1 = 0) { portal = portal1; portalId = portalId1; }
         //void setTransport(bool transport1) { transport = transport1; }
@@ -286,6 +293,8 @@ namespace ai
 
         bool empty() { return fullPath.empty(); }
         bool cutTo(PathNodePoint point, bool including);
+        bool cutTo(size_t index, bool including);
+        bool findRideNode(size_t from, size_t& index, bool leadingTransportOnly);
 
 
         std::vector<PathNodePoint>& getPath() { return fullPath; }
@@ -296,7 +305,7 @@ namespace ai
 
         void makeShortCut(WorldPosition startPos, float maxDist, Unit* bot);
         bool shouldMoveToNextPoint(WorldPosition startPos, std::vector<PathNodePoint>::iterator beg, std::vector<PathNodePoint>::iterator ed, std::vector<PathNodePoint>::iterator p, float& moveDist, float maxDist);
-        bool UpcommingSpecialMovement(WorldPosition startPos, float maxDist, bool onTransport);
+        bool UpcommingSpecialMovement(WorldPosition startPos, float maxDist, bool onTransport, PlayerbotAI* ai = nullptr);
 
         void ClipPath(PlayerbotAI* ai, Unit* mover, bool ignoreEnemyTargets);
         std::ostringstream print();
@@ -317,6 +326,7 @@ namespace ai
 
         bool hasNode(TravelNode* node) { return findNode(node) != nodes.end(); }
         float getTotalDistance();
+        float getTotalCost(Unit* unit = nullptr, uint32 cGold = 0);
 
         void setNodes(std::vector<TravelNode*> nodes1) { nodes = nodes1; }
         std::vector<TravelNode*>& getNodes() { return nodes; }
@@ -355,15 +365,16 @@ namespace ai
 
         TravelNode* addNode(WorldPosition pos, std::string preferedName = "Travel Node", bool isImportant = false, bool checkDuplicate = true, bool transport = false, uint32 transportId = 0);
         void removeNode(TravelNode* node);
-        bool removeNodes() { if (m_nMapMtx.try_lock_for(std::chrono::seconds(10))) { for (auto& node : m_nodes) removeNode(node); m_nMapMtx.unlock(); return true; } return false; };
+        void removeNodes() { while (!m_nodes.empty()) removeNode(m_nodes.back()); }
         void fullLinkNode(TravelNode* startNode, Unit* bot);
 
         //Get all nodes
         std::vector<TravelNode*> getNodes() { return m_nodes; }
         std::vector<TravelNode*> getNodes(WorldPosition pos, float range = -1, uint32 transportEntry = 0);
+        bool hasNodes() { std::shared_lock<std::shared_timed_mutex> nodeLock(m_nMapMtx); return !m_nodes.empty(); }
 
         //Find nearest node.
-        TravelNode* getNode(TravelNode* sameNode) { for (auto& node : m_map_nodes[sameNode->getMapId()]) { if (node->getName() == sameNode->getName() && node->getPosition() == sameNode->getPosition()) return node; } return nullptr; }
+        TravelNode* getNode(TravelNode* sameNode) { auto mapNodes = m_map_nodes.find(sameNode->getMapId()); if (mapNodes == m_map_nodes.end()) return nullptr; for (auto& node : mapNodes->second) { if (node->getName() == sameNode->getName() && node->getPosition() == sameNode->getPosition()) return node; } return nullptr; }
         TravelNode* getNode(WorldPosition pos, std::vector<WorldPosition>& ppath, Unit* bot = nullptr, float range = -1);
         TravelNode* getNode(WorldPosition pos, Unit* bot = nullptr, float range = -1) { std::vector<WorldPosition> ppath; return getNode(pos, ppath, bot, range); }
 
@@ -422,6 +433,7 @@ namespace ai
         void generatePaths(bool helpers = true);  //Call above methods.
 
         void generateAll();                       //Generate nodes, paths when needed. Map-offsets,transfers and node coverage is also calculated.
+        void calculateCoverage();
 
         void printMap();
 

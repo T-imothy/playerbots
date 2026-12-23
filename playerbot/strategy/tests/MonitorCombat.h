@@ -49,10 +49,31 @@ namespace ai
         std::string GetName() const override { return "dead mobs"; }
     };
 
+    class MonitorCombatTankTargetLoose : public TestMonitor
+    {
+    private:
+        bool IsConditionMet(const std::string& monitorStr, Player* bot, TestContext& ctx) const override;
+        std::string GetName() const override { return "tank target loose"; }
+    };
+
     class MonitorCombatPartyXp : public TestMonitor
     {
     private:
         bool IsConditionMet(const std::string& monitorStr, Player* bot, TestContext& ctx) const override;
         std::string GetName() const override { return "party xp"; }
+    };
+
+    class MonitorCombatMobDistance : public TestMonitor
+    {
+    private:
+        bool IsConditionMet(const std::string& monitorStr, Player* bot, TestContext& ctx) const override;
+        std::string GetName() const override { return "mob distance"; }
+    };
+
+    class MonitorCombatGroupDistance : public TestMonitor
+    {
+    private:
+        bool IsConditionMet(const std::string& monitorStr, Player* bot, TestContext& ctx) const override;
+        std::string GetName() const override { return "group distance"; }
     };
 }

@@ -4847,7 +4847,7 @@ void PlayerbotFactory::InitAmmo()
         }
     }
 
-    if(bot->GetUInt32Value(PLAYER_AMMO_ID) != entry)
+    if (bot->GetUInt32Value(PLAYER_AMMO_ID) != entry && bot->HasItemCount(entry, 1))
         bot->SetAmmo(entry);
 }
 

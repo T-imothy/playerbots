@@ -301,28 +301,25 @@ Engine::~Engine(void)
 void Engine::Reset()
 {
     ClearActionFailures();
+    queue.Clear();
 
-    ActionNode* action = NULL;
-    do
-    {
-        action = queue.Pop();
-        if (!action) break;
-        delete action;
-    } while (true);
+    // Swap the lists out before deleting. A strategy lifecycle hook can call
+    // ChangeStrategy -> Init() -> Reset() while this loop runs; the nested
+    // Reset then sees empty lists instead of pointers this call already freed.
+    std::list<TriggerNode*> triggersToFree;
+    std::list<Multiplier*> multipliersToFree;
+    triggers.swap(triggersToFree);
+    multipliers.swap(multipliersToFree);
 
-    for (std::list<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+    for (TriggerNode* trigger : triggersToFree)
     {
-        TriggerNode* trigger = *i;
         delete trigger;
     }
-    triggers.clear();
 
-    for (std::list<Multiplier*>::iterator i = multipliers.begin(); i != multipliers.end(); i++)
+    for (Multiplier* multiplier : multipliersToFree)
     {
-        Multiplier* multiplier = *i;
         delete multiplier;
     }
-    multipliers.clear();
 }
 
 void Engine::Init()
@@ -383,12 +380,13 @@ bool Engine::DoNextAction(Unit* unit, int depth, bool minimal, bool isStunned)
         if (basket) 
         {
             float relevance = basket->getRelevance(), oldRelevance = relevance; // just for reference
+            if (minimal && relevance < 100.0f)
+                break;
+
             bool skipPrerequisites = basket->isSkipPrerequisites();
             Event event = basket->getEvent();
-            if (minimal && (relevance < 100))
-                break;
             // NOTE: queue.Pop() deletes basket
-            ActionNode* actionNode = queue.Pop();
+            ActionNode* actionNode = queue.Pop(basket);
             if (collectDiagnostics)
                 ++diagnosticSample.evaluations;
 
@@ -497,13 +495,16 @@ bool Engine::DoNextAction(Unit* unit, int depth, bool minimal, bool isStunned)
                         continue;
                     }
 
+                    if (relevance < oldRelevance) //Relevance changed. Try again.
+                    {
                     ActionBasket* peekAction = queue.Peek();
-                    if (relevance < oldRelevance && peekAction && peekAction->getRelevance() > relevance) //Relevance changed. Try again.
+                        if (peekAction && peekAction->getRelevance() > relevance)
                     {
                         modifiedActions.push_back(action);
                         // Reordering is not proof that prerequisites have run.
                         PushAgain(actionNode, relevance, event, skipPrerequisites);
                         continue;
+                    }
                     }
 
                     if (!skipPrerequisites)
@@ -557,7 +558,7 @@ bool Engine::DoNextAction(Unit* unit, int depth, bool minimal, bool isStunned)
                             out << (ai->GetBot()->IsInCombat() ? "combat" : "non-combat") << ",";
                             WorldPosition(ai->GetBot()).printWKT(out);
 
-                            sPlayerbotAIConfig.log("bot_reactions.csv", out.str().c_str());
+                            sPlayerbotAIConfig.logRaw("bot_reactions.csv", out.str());
                         }
 
 #ifdef PLAYERBOT_ELUNA
@@ -669,7 +670,7 @@ bool Engine::DoNextAction(Unit* unit, int depth, bool minimal, bool isStunned)
         basket = queue.Peek();
         if (basket) {
             // NOTE: queue.Pop() deletes basket
-            delete queue.Pop();
+            delete queue.Pop(basket);
         }
     } while (basket);*/
 
@@ -776,7 +777,7 @@ bool Engine::MultiplyAndPush(NextAction** actions, float forceRelevance, bool sk
                     k -= 200.0f;
                     shouldPush = true;
                 }
-                else if (strcmp(pushType, "prereq") == 0 || strcmp(pushType, "alt") == 0 || strcmp(pushType, "again") == 0)
+                else if (strcmp(pushType, "prereq") == 0 || strcmp(pushType, "alt") == 0)
                 {
                     k = forceRelevance;
                     shouldPush = true;
@@ -790,7 +791,7 @@ bool Engine::MultiplyAndPush(NextAction** actions, float forceRelevance, bool sk
                 if (shouldPush)
                 {
                     LogAction("PUSH:%s - %f (%s)", actionNode->getName().c_str(), k, pushType);
-                    queue.Push(new ActionBasket(actionNode, k, skipPrerequisites, event));
+                    queue.Push(actionNode, k, skipPrerequisites, event);
                     pushed = true;
                 }
                 else
@@ -1069,10 +1070,10 @@ std::list<std::string_view> Engine::GetStrategies()
 
 void Engine::PushAgain(ActionNode* actionNode, float relevance, const Event& event, bool skipPrerequisites)
 {
-    NextAction** nextAction = new NextAction*[2];
-    nextAction[0] = new NextAction(actionNode->getName(), relevance);
-    nextAction[1] = NULL;
-    MultiplyAndPush(nextAction, relevance, skipPrerequisites, event, "again");
+    ActionNode* retry = CreateActionNode(actionNode->getName());
+    InitializeAction(retry);
+    LogAction("PUSH:%s - %f (%s)", retry->getName().c_str(), relevance, "again");
+    queue.Push(retry, relevance, skipPrerequisites, event);
     delete actionNode;
 }
 
@@ -1297,6 +1298,10 @@ void Engine::TrackLoop(Action* action)
         lastLoopY = pos.coord_y;
         lastLoopHealth = bot->GetHealth();
         lastLoopTarget = AI_VALUE(ObjectGuid, "current target");
+        Unit* startTarget = ai->GetUnit(lastLoopTarget);
+        lastLoopTargetHealth = startTarget ? startTarget->GetHealth() : 0;
+        loopStartTarget = lastLoopTarget;
+        loopStartTargetHealth = lastLoopTargetHealth;
         SET_AI_VALUE(int, "movement loop age", 0);
         return;
     }
@@ -1306,7 +1311,11 @@ void Engine::TrackLoop(Action* action)
         : 1000000.0f;
 
     ObjectGuid currentTargetGuid = AI_VALUE(ObjectGuid, "current target");
-    bool hasLife = moved > 5.0f || (bot->IsInCombat() && bot->GetHealth() != lastLoopHealth) || (lastLoopTarget && currentTargetGuid != lastLoopTarget);
+    Unit* currentTarget = ai->GetUnit(currentTargetGuid);
+    uint32 currentTargetHealth = currentTarget ? currentTarget->GetHealth() : 0;
+    bool targetDamaged = currentTargetGuid && currentTargetGuid == lastLoopTarget && currentTargetHealth < lastLoopTargetHealth;
+    bool loopTargetDamaged = currentTargetGuid && currentTargetGuid == loopStartTarget && currentTargetHealth < loopStartTargetHealth;
+    bool hasLife = moved > 5.0f || (bot->IsInCombat() && (bot->GetHealth() != lastLoopHealth || targetDamaged || loopTargetDamaged));
 
     if (hasLife)
     {
@@ -1316,9 +1325,15 @@ void Engine::TrackLoop(Action* action)
         lastLoopY = pos.coord_y;
         lastLoopHealth = bot->GetHealth();
         lastLoopTarget = currentTargetGuid;
+        lastLoopTargetHealth = currentTargetHealth;
+        loopStartTarget = currentTargetGuid;
+        loopStartTargetHealth = currentTargetHealth;
         SET_AI_VALUE(int, "movement loop age", 0);
         return;
     }
+
+    lastLoopTarget = currentTargetGuid;
+    lastLoopTargetHealth = currentTargetHealth;
 
     int age = int(time(0) - lastLoopStart);
     SET_AI_VALUE(int, "movement loop age", age);

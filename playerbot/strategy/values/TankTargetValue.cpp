@@ -4,6 +4,7 @@
 #include "PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/MeleeCombatPolicy.h"
 #include "playerbot/strategy/actions/BlackwingLairDungeonActions.h"
+#include "RtiValue.h"
 
 using namespace ai;
 
@@ -59,6 +60,8 @@ ObjectGuid TankTargetValue::Calculate()
     bool defense = false;
     Unit* assigned = RazorgoreDefenseTarget(ai, defense);
     if (defense) return assigned ? assigned->GetObjectGuid() : ObjectGuid();
+    ObjectGuid ordered = CombatOrderTargetValue::FindTarget(ai, true);
+    if (ordered) return ordered;
     FindTargetForTankStrategy strategy(ai);
     Unit* target = FindTarget(&strategy);
     if (target && strategy.HasRescueTarget()) return target->GetObjectGuid();

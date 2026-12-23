@@ -130,6 +130,8 @@ void PlayerbotHolder::UpdateAIInternal(uint32 elapsed, bool minimal)
 
 void PlayerbotHolder::UpdateSessions(uint32 elapsed)
 {
+    PlayerbotAI::SetWorldThread();
+
     ForEachPlayerbot([&](Player* bot)
     {
         if (bot->GetPlayerbotAI() && bot->IsBeingTeleported())
@@ -302,9 +304,13 @@ void PlayerbotHolder::DisablePlayerBot(uint32 guid, bool logOutPlayer)
         if (logOutPlayer && bot->GetPlayerbotAI()->IsRealPlayer() && bot->GetGroup() && sPlayerbotAIConfig.IsFreeAltBot(guid))
             bot->GetSession()->SetOffline(); //Prevent groupkick
         bot->GetPlayerbotAI()->TellPlayer(bot->GetPlayerbotAI()->GetMaster(), BOT_TEXT("goodbye"));
+        // A bot in transfer can be without a map, and resetting its movement needs one.
+        if (bot->IsInWorld() && !bot->IsBeingTeleported())
+        {
         bot->GetPlayerbotAI()->StopMoving();
         MotionMaster& mm = *bot->GetMotionMaster();
         mm.Clear();
+        }
 
         if (!sPlayerbotAIConfig.bExplicitDbStoreSave)
         {
@@ -530,6 +536,66 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
 #endif
             bot->StoreNewItemInBestSlots(6948, 1);
     }
+
+    PurgeExpiredBotAddCharges(time(nullptr));
+
+    auto addCharge = pendingBotAddCharges.find(bot->GetGUIDLow());
+    if (addCharge != pendingBotAddCharges.end())
+    {
+        PendingBotAddCharge charge = addCharge->second;
+        pendingBotAddCharges.erase(addCharge);
+
+        Player* payer = sObjectMgr.GetPlayer(charge.payer);
+        if (payer && payer->GetMoney() >= charge.cost)
+        {
+            payer->ModifyMoney(-int32(charge.cost));
+            ChatHandler(payer).PSendSysMessage("Paid %s to add %s.", ChatHelper::formatMoney(charge.cost).c_str(), bot->GetName());
+        }
+        else
+        {
+            if (payer)
+                ChatHandler(payer).PSendSysMessage("You need %s to add a bot.", ChatHelper::formatMoney(charge.cost).c_str());
+
+            ai->SetShouldLogOut(true);
+        }
+    }
+}
+
+void PlayerbotHolder::PurgeExpiredBotAddCharges(time_t now)
+{
+    for (auto pending = pendingBotAddCharges.begin(); pending != pendingBotAddCharges.end();)
+    {
+        if (now - pending->second.requested > botAddChargeTimeout)
+            pending = pendingBotAddCharges.erase(pending);
+        else
+            ++pending;
+    }
+}
+
+bool PlayerbotHolder::ReserveBotAddCost(Player* master, uint32 botGuid, std::string& error)
+{
+    uint32 addCost = (chargeBotAddCost && master && master->GetSession()->GetSecurity() <= SEC_PLAYER) ? sPlayerbotAIConfig.botAddCost : 0;
+    if (!addCost)
+        return true;
+
+    time_t now = time(nullptr);
+    PurgeExpiredBotAddCharges(now);
+
+    uint64 reserved = 0;
+    for (auto& pending : pendingBotAddCharges)
+    {
+        if (pending.second.payer == master->GetObjectGuid() && pending.first != botGuid)
+            reserved += pending.second.cost;
+    }
+
+    if (uint64(master->GetMoney()) < reserved + addCost)
+    {
+        error = "You need " + ChatHelper::formatMoney(addCost) + " to add a bot.";
+        return false;
+    }
+
+    pendingBotAddCharges[botGuid] = { master->GetObjectGuid(), addCost, now };
+    return true;
 }
 
 std::string PlayerbotHolder::ProcessBotCommand(std::string cmd, ObjectGuid guid, ObjectGuid masterguid, bool admin, uint32 masterAccountId, uint32 masterGuildId, const std::string param)
@@ -566,6 +632,16 @@ std::string PlayerbotHolder::ProcessBotCommand(std::string cmd, ObjectGuid guid,
     auto it = m_botCommandHandlers.find(cmd);
     if (it != m_botCommandHandlers.end())
     {
+        bool botOfflineOk = it->second == &PlayerbotHolder::HandleBotAddLogin || it->second == &PlayerbotHolder::HandleBotAlways ||
+            it->second == &PlayerbotHolder::HandleBotDelete || it->second == &PlayerbotHolder::HandleBotRemoveLogout;
+
+        if (!bot && !botOfflineOk)
+            return "Bot is offline, add it with '.bot add <name>' first";
+
+        // Commands operating on bot state need the target to be an active bot (add/login/always/delete/remove also work without AI)
+        if (bot && !bot->GetPlayerbotAI() && !botOfflineOk)
+            return "Player has no AI";
+
         std::string realParam;
         
         if (!subType.empty())
@@ -610,7 +686,19 @@ bool PlayerbotMgr::HandlePlayerbotMgrCommand(ChatHandler* handler, char const* a
         return false;
     }
 
-    std::list<std::string> messages = mgr->HandlePlayerbotCommand(args, player);
+    struct ChargeBotAddCostScope
+    {
+        PlayerbotHolder* holder;
+        explicit ChargeBotAddCostScope(PlayerbotHolder* h) : holder(h) { holder->SetChargeBotAddCost(true); }
+        ~ChargeBotAddCostScope() { holder->SetChargeBotAddCost(false); }
+    };
+
+    std::list<std::string> messages;
+    {
+        ChargeBotAddCostScope chargeScope(mgr);
+        messages = mgr->HandlePlayerbotCommand(args, player);
+    }
+
     if (messages.empty())
         return true;
 
@@ -1275,6 +1363,7 @@ std::string PlayerbotHolder::HandleBotAlways(Player* bot, Player* master, const 
     {
         sRandomPlayerbotMgr.SetValue(guid.GetCounter(), "always", (uint32)BotAlwaysOnline::ACTIVE);
         sPlayerbotAIConfig.freeAltBots.push_back(std::make_pair(accountId, guid.GetCounter()));
+        sPlayerbotAIConfig.RebuildFreeAltBotGuids();
 
         Player* existingBot = sRandomPlayerbotMgr.GetPlayerBot(guid);
         if (existingBot)
@@ -1315,6 +1404,7 @@ std::string PlayerbotHolder::HandleBotAlways(Player* bot, Player* master, const 
 
         auto it = std::remove_if(sPlayerbotAIConfig.freeAltBots.begin(), sPlayerbotAIConfig.freeAltBots.end(), [guid](std::pair<uint32, uint32> i) { return i.second == guid.GetCounter(); });
         sPlayerbotAIConfig.freeAltBots.erase(it, sPlayerbotAIConfig.freeAltBots.end());
+        sPlayerbotAIConfig.RebuildFreeAltBotGuids();
 
         return "Disabled offline player ai for " + alwaysName;
     }
@@ -1490,6 +1580,12 @@ std::string PlayerbotHolder::HandleConsoleCmd(Player* bot, Player* master, const
     PlayerbotAI* ai = bot->GetPlayerbotAI();
     if (!ai)
         return "Bot has no AI";
+
+    if (param.compare(0, 5, "chat ") == 0)
+    {
+        ai->HandleCommand(CHAT_MSG_WHISPER, param.substr(5), *(master ? master : bot));
+        return "Sending chat command " + param.substr(5) + " to player " + bot->GetName();
+    }
 
     ExternalEventHelper helper(ai->GetAiObjectContext());
 
@@ -1846,10 +1942,18 @@ std::string PlayerbotHolder::HandleBotAddLogin(Player* bot, Player* master, cons
     bool isMasterAccount = (masterAccountId == botAccount);
     bool isRandomAccount = sPlayerbotAIConfig.IsInRandomAccountList(botAccount);
 
-    if (isRandomAccount)
+    bool ownAccountOnly = sPlayerbotAIConfig.IsPartyBotOnly();
+
+    if (isRandomAccount && !ownAccountOnly)
         sRandomPlayerbotMgr.AddRandomBot(guid);
-    else if (isMasterAccount || sPlayerbotAIConfig.allowMultiAccountAltBots)
+    else if (isMasterAccount || (!ownAccountOnly && sPlayerbotAIConfig.allowMultiAccountAltBots))
+    {
+        std::string costError;
+        if (!ReserveBotAddCost(master, guid.GetCounter(), costError))
+            return costError;
+
         AddPlayerBot(guid, masterAccountId);
+    }
     else
         return "Not in your account";
 
@@ -1990,6 +2094,9 @@ void PlayerbotHolder::CreateBot(Player* master, const std::string param, std::li
         name = RandomPlayerbotFactory::CreateRandomBotName(raceAndGender);
     }
 
+    // Randomize appearance (skin/face/hair) so same-race/gender bots don't all look alike.
+    RandomPlayerbotFactory::RandomizeAppearance(race, gender, skin, face, hairStyle, hairColor, facialHair);
+
     WorldSession* botSession = new WorldSession(accountId, NULL, SEC_PLAYER,
 #ifdef MANGOSBOT_TWO
         2,
@@ -2052,8 +2159,6 @@ void PlayerbotHolder::CreateBot(Player* master, const std::string param, std::li
 
         if (!testName.empty())
         {
-            testName = std::regex_replace(testName, std::regex("'"), "\\'");
-
             sRandomPlayerbotMgr.SetValue(botGuid, "test", 1, testName);
         }
         if (temporary)
@@ -2090,8 +2195,23 @@ void PlayerbotHolder::CreateBot(Player* master, const std::string param, std::li
 
         if (autoAdd)
         {
-            sPlayerbotAIConfig.freeAltBots.push_back(std::make_pair(accountId, botGuid));
+            std::string costError;
+            if (sPlayerbotAIConfig.IsPartyBotOnly() && !ReserveBotAddCost(master, botGuid, costError))
+            {
+                messages.push_back(costError);
+                messages.push_back("Use '.bot add " + name + "' to bring this bot online");
+            }
+            else if (sPlayerbotAIConfig.IsPartyBotOnly())
+            {
+                AddPlayerBot(botGuid, accountId);
             messages.push_back("Bot is now online");
+        }
+        else
+        {
+                sPlayerbotAIConfig.freeAltBots.push_back(std::make_pair(accountId, botGuid));
+                sPlayerbotAIConfig.RebuildFreeAltBotGuids();
+                messages.push_back("Bot is now online");
+            }
         }
         else
         {
@@ -2617,6 +2737,30 @@ void PlayerbotHolder::DepositTestResult(const std::string& testName, const std::
         }
     }
 }
+
+uint32 PlayerbotHolder::GetUnfinishedTestCount()
+{
+    std::lock_guard<std::mutex> lock(testResultsMutex);
+
+    uint32 unfinished = 0;
+    for (const auto& pt : pendingTests)
+        if (!pt.completed)
+            ++unfinished;
+
+    return unfinished;
+}
+
+std::vector<PlayerbotHolder::PendingTest> PlayerbotHolder::TakeTestResultsSince(size_t& seen)
+{
+    std::lock_guard<std::mutex> lock(testResultsMutex);
+
+    std::vector<PendingTest> fresh;
+    for (size_t i = seen; i < testResults.size(); ++i)
+        fresh.push_back(testResults[i]);
+
+    seen = testResults.size();
+    return fresh;
+}
 #endif
 
 uint32 PlayerbotHolder::GetOrCreateAccount(Player* master, std::string& error)
@@ -2652,6 +2796,54 @@ bool PlayerbotHolder::DeleteBot(ObjectGuid guid, bool allowInstant)
     OnBotDeleted(guid, botAccount);
 
     return true;
+}
+
+void PlayerbotHolder::CreateBotDeferred(uint32 masterGuidLow, const std::string& param, std::shared_ptr<BotCreateResult> result)
+{
+    if (!result)
+        return;
+
+    PlayerbotHolder* holder = this;
+    sWorld.GetMessager().AddMessage([holder, masterGuidLow, param, result](World* /*world*/)
+    {
+        if (!result->cancelled.load(std::memory_order_acquire))
+        {
+            Player* master = masterGuidLow ? sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, masterGuidLow)) : nullptr;
+            holder->CreateBot(master, param, result->messages, result->guid);
+        }
+
+        result->done.store(true, std::memory_order_release);
+    });
+}
+
+void PlayerbotHolder::HandleGroupDeferred(uint32 masterGuidLow, const std::string& param, std::shared_ptr<BotCreateResult> result)
+{
+    if (!result)
+        return;
+
+    PlayerbotHolder* holder = this;
+    sWorld.GetMessager().AddMessage([holder, masterGuidLow, param, result](World* /*world*/)
+    {
+        if (!result->cancelled.load(std::memory_order_acquire))
+        {
+            Player* master = masterGuidLow ? sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, masterGuidLow)) : nullptr;
+            result->messages = holder->HandleGroup(master, param, SEC_PLAYER);
+        }
+
+        result->done.store(true, std::memory_order_release);
+    });
+}
+
+void PlayerbotHolder::DeleteBotDeferred(ObjectGuid guid, bool allowInstant)
+{
+    if (!guid)
+        return;
+
+    PlayerbotHolder* holder = this;
+    sWorld.GetMessager().AddMessage([holder, guid, allowInstant](World* /*world*/)
+    {
+        holder->DeleteBot(guid, allowInstant);
+    });
 }
 
 std::string PlayerbotHolder::HandleBotDelete(Player* bot, Player* master, const std::string param)
@@ -2749,9 +2941,7 @@ std::string PlayerbotHolder::HandleBotGear(Player* bot, Player* master, const st
 std::string PlayerbotHolder::HandleBotTrainLearn(Player* bot, Player* master, const std::string param)
 {
     if (const std::string reason = PlayerbotFactory::CommandTargetReason(bot); !reason.empty()) return reason;
-#ifndef MANGOSBOT_ONE
     bot->learnClassLevelSpells();
-#endif
     return "class level spells learned";
 }
 

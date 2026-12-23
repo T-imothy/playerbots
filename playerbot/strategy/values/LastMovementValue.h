@@ -4,6 +4,46 @@
 
 namespace ai
 {
+    enum class TransportRideState : uint8
+    {
+        NONE = 0,
+        RIDE = 1
+    };
+
+    struct TransportRide
+    {
+        TransportRideState state = TransportRideState::NONE;
+        uint32 entry = 0;
+        ObjectGuid guid;
+        uint32 startMs = 0;
+        uint32 budgetMs = 0;
+        uint32 riddenMs = 0;
+        uint32 tickMs = 0;
+        WorldPosition boardStop;
+        WorldPosition exitStop;
+        WorldPosition exitDock;
+        uint32 nextWanderMs = 0;
+        uint32 routeLostMs = 0;
+
+        bool active() const { return state == TransportRideState::RIDE; }
+
+        void clear()
+        {
+            state = TransportRideState::NONE;
+            entry = 0;
+            guid = ObjectGuid();
+            startMs = 0;
+            budgetMs = 0;
+            riddenMs = 0;
+            tickMs = 0;
+            boardStop = WorldPosition();
+            exitStop = WorldPosition();
+            exitDock = WorldPosition();
+            nextWanderMs = 0;
+            routeLostMs = 0;
+        }
+    };
+
     class LastMovement
     {
     public:
@@ -20,6 +60,15 @@ namespace ai
             lastAreaTrigger = other.lastAreaTrigger;
             lastTransportEntry = other.lastTransportEntry;
             lastFlee = other.lastFlee;
+            boardStop = other.boardStop;
+            boardEntry = other.boardEntry;
+            boardDeadlineMs = other.boardDeadlineMs;
+            boardWaitMs = other.boardWaitMs;
+            boardSpot = other.boardSpot;
+            boardSpotStop = other.boardSpotStop;
+            ride = other.ride;
+            rideTotalMs = other.rideTotalMs;
+            lastRideEntry = other.lastRideEntry;
             lastPath = other.lastPath;
             lastMoveShort = other.lastMoveShort;
             nextTeleport = other.nextTeleport;
@@ -39,6 +88,15 @@ namespace ai
             lastFollow = NULL;
             lastAreaTrigger = 0;
             lastTransportEntry = 0;
+            boardStop = WorldPosition();
+            boardEntry = 0;
+            boardWaitMs = 0;
+            boardDeadlineMs = 0;
+            boardSpot = WorldPosition();
+            boardSpotStop = WorldPosition();
+            ride.clear();
+            rideTotalMs = 0;
+            lastRideEntry = 0;
             lastFlee = 0;
             lastMoveShort = WorldPosition();
             lastFleeTo = WorldPosition();
@@ -71,6 +129,15 @@ namespace ai
         Unit* lastFollow;
         uint32 lastAreaTrigger;
         uint32 lastTransportEntry;
+        WorldPosition boardStop;
+        uint32 boardEntry;
+        uint32 boardWaitMs;
+        uint32 boardDeadlineMs;
+        WorldPosition boardSpot;
+        WorldPosition boardSpotStop;
+        TransportRide ride;
+        uint32 rideTotalMs;
+        uint32 lastRideEntry;
         time_t lastFlee;
         WorldPosition lastFleeTo;
         TravelPath lastPath;
