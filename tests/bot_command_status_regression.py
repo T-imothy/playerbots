@@ -21,7 +21,7 @@ enum SpellCastResult{SPELL_CAST_OK,SPELL_FAILED_NEED_AMMO,SPELL_FAILED_NO_AMMO,S
  SPELL_FAILED_OUT_OF_RANGE,SPELL_FAILED_TOO_CLOSE,SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_NOT_KNOWN,SPELL_FAILED_NOT_READY,SPELL_FAILED_MOVING};
 enum class PlayerbotSecurityLevel{PLAYERBOT_SECURITY_ALLOW_ALL};
 struct Session{unsigned GetSecurity(){return 0;}};
-struct Unit{bool valid=true;float distance=5;float GetDistance(Unit*){return distance;}};
+struct Unit{int map=1;int GetMap(){return map;}bool IsInWorld(){return true;}bool valid=true;float distance=5;float GetDistance(Unit*){return distance;}};
 struct Player:Unit{bool real=true,alive=true,world=true,teleport=false,charm=false,equipped=true,grouped=true;unsigned cls=1;Session session;
  bool isRealPlayer(){return real;}Session*GetSession(){return &session;}bool IsInWorld(){return world;}bool IsAlive(){return alive;}
  bool IsBeingTeleported(){return teleport;}bool HasCharmer(){return charm;}unsigned getClass(){return cls;}
@@ -56,6 +56,7 @@ namespace ai{
  __ENUM__
  __ACCESS__
  PullFailure GetPullReadiness(PlayerbotAI*,Unit*);const char*PullFailureReason(PullFailure);
+ struct PullCheckAction{PlayerbotAI*ai;Player*bot;std::string name;std::string getName(){return name;}Player*GetMaster(){return ai->master;}bool Execute(Event&);};
  struct PullRequestAction{PlayerbotAI*ai;Player*bot;Player*GetMaster(){return ai->master;}Unit*GetTarget(Event&){return ai->target;}bool Execute(Event&);};
  struct BotStatusAction{PlayerbotAI*ai;Player*bot;Player*GetMaster(){return ai->master;}bool Execute(Event&);};
 }
@@ -63,11 +64,28 @@ using namespace ai;
 bool IsRazuviousCrystalPull(PlayerbotAI*,Unit*){return false;}
 __REASON__
 __READY__
+__CHECK__
 __PULL__
 __FIELD__
 __STATUS__
 int main(){
  Player bot,owner,stranger;Unit target;PlayerbotAI ai{&bot,&owner,&target};PullStrategy strategy;PullRequestAction pull{&ai,&bot};BotStatusAction status{&ai,&bot};Event event{"pull","",&owner};
+ {
+  PullCheckAction check{&ai,&bot,"pull readiness"};
+  Event denied{"pull readiness","",&stranger};
+  assert(!check.Execute(denied)&&ai.messages.empty());
+  ai.strategy=&strategy;
+  target.map=2;
+  assert(check.Execute(event)&&ai.castChecks==0);
+  target.map=1;
+  assert(check.Execute(event)&&ai.messages.back()=="I am ready to pull that target.");
+  ai.result=SPELL_FAILED_LINE_OF_SIGHT;
+  assert(check.Execute(event)&&ai.messages.back().find("no line of sight")!=std::string::npos);
+  check.name="pull capability";
+  assert(check.Execute(event)&&ai.messages.back().find("capable of pulling")!=std::string::npos);
+  assert(!strategy.requests&&!ai.combatStarts&&!strategy.requested);
+  ai.result=SPELL_CAST_OK;ai.strategy=nullptr;ai.castChecks=0;ai.messages.clear();
+ }
  assert(!pull.Execute(event)&&ai.messages.back()=="Pull failed: pull strategy is disabled.");ai.messages.clear();
  event.source="attack anything";assert(!pull.Execute(event)&&ai.messages.empty());event.source="pull";ai.strategy=&strategy;
  ai.target=nullptr;assert(!pull.Execute(event)&&ai.messages.back()=="Pull failed: no hostile target selected.");ai.target=&target;
@@ -100,7 +118,7 @@ int main(){
 }
 '''
 for marker,text,signature in [('__ENUM__',diag,'    enum class PullFailure'),('__ACCESS__',access,'    inline bool CanManageBotCommands('),
- ('__REASON__',pull,'const char* ai::PullFailureReason('),('__READY__',pull,'PullFailure ai::GetPullReadiness('),('__PULL__',pull,'bool PullRequestAction::Execute('),
+ ('__REASON__',pull,'const char* ai::PullFailureReason('),('__READY__',pull,'PullFailure ai::GetPullReadiness('),('__CHECK__',pull,'bool PullCheckAction::Execute('),('__PULL__',pull,'bool PullRequestAction::Execute('),
  ('__FIELD__',stats,'    std::string StatusField('),('__STATUS__',stats,'bool BotStatusAction::Execute(')]:
  code=code.replace(marker,block(text,signature)+(';' if marker=='__ENUM__' else ''))
 for era in ('ZERO','ONE','TWO'):
