@@ -68,6 +68,33 @@ PullFailure ai::GetPullReadiness(PlayerbotAI* ai, Unit* target)
     }
 }
 
+bool PullCheckAction::Execute(Event& event)
+{
+    Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
+    if (!requester || !CanManageBotCommands(ai, requester))
+        return false;
+
+    if (getName() == "pull capability")
+    {
+        PullStrategy* strategy = PullStrategy::Get(ai);
+        bool const capable = strategy && strategy->CanDoPullAction(nullptr);
+        ai->TellPlayerNoFacing(requester, capable ? "I am capable of pulling with " + strategy->GetSpellName() + "." :
+            "I don't have a usable pull action.");
+        return true;
+    }
+
+    Unit* target = ai->GetUnit(requester->GetSelectionGuid());
+    if (!target || !bot->IsInWorld() || !target->IsInWorld() || bot->GetMap() != target->GetMap())
+    {
+        ai->TellPlayerNoFacing(requester, "Select a target to check pull readiness.");
+        return true;
+    }
+    PullFailure const reason = GetPullReadiness(ai, target);
+    ai->TellPlayerNoFacing(requester, reason == PullFailure::None ? "I am ready to pull that target." :
+        std::string("I can't pull that target: ") + PullFailureReason(reason) + ".");
+    return true;
+}
+
 bool PullRequestAction::Execute(Event& event)
 {
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
