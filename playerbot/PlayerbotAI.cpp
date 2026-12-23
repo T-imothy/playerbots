@@ -1,6 +1,7 @@
 #include "PlayerbotMgr.h"
 #include "playerbot/playerbot.h"
 #include <stdarg.h>
+#include <algorithm>
 #include <iomanip>
 
 #include "playerbot/AiFactory.h"
@@ -31,6 +32,7 @@
 #include "Maps/InstanceData.h"
 #include "ChatHelper.h"
 #include "strategy/values/BudgetValues.h"
+#include "strategy/values/MountValues.h"
 #include "Social/SocialMgr.h"
 #include "PlayerbotTextMgr.h"
 #include "RandomItemMgr.h"
@@ -38,6 +40,8 @@
 #include "strategy/values/LootValues.h"
 #include "strategy/values/AttackersValue.h"
 #include "Entities/Transports.h"
+#include "playerbot/TransportTrace.h"
+#include "strategy/actions/MovementActions.h"
 #include "Guilds/GuildMgr.h"
 #include "Chat/ChannelMgr.h"
 #include "PlayerbotLLMInterface.h"
@@ -67,9 +71,15 @@ std::set<std::string> PlayerbotAI::unsecuredCommands;
 
 uint32 PlayerbotChatHandler::extractQuestId(std::string str)
 {
-    char* source = (char*)str.c_str();
-    char* cId = ExtractKeyFromLink(&source,"Hquest");
-    return cId ? atol(cId) : 0;
+    // ChatHandler::Extract* uses strtok, which is not safe from map threads
+    size_t pos = str.find("|Hquest:");
+    if (pos != std::string::npos)
+        return static_cast<uint32>(strtoul(str.c_str() + pos + 8, nullptr, 10));
+
+    if (!str.empty() && str[0] >= '0' && str[0] <= '9')
+        return static_cast<uint32>(strtoul(str.c_str(), nullptr, 10));
+
+    return 0;
 }
 
 void PacketHandlingHelper::AddHandler(uint16 opcode, std::string handler, bool shouldDelay)
@@ -80,7 +90,8 @@ void PacketHandlingHelper::AddHandler(uint16 opcode, std::string handler, bool s
 
 void PacketHandlingHelper::Handle(ExternalEventHelper &helper)
 {
-    if (!m_botPacketMutex.try_lock()) //Packets do not have to be handled now. Handle them later.
+    std::unique_lock<std::mutex> lock(m_botPacketMutex, std::try_to_lock);
+    if (!lock.owns_lock() || queue.empty()) //Packets do not have to be handled now. Handle them later.
         return;
 
     std::stack<WorldPacket> delayed;
@@ -89,13 +100,11 @@ void PacketHandlingHelper::Handle(ExternalEventHelper &helper)
     {
         if (!helper.HandlePacket(handlers, queue.top()))
             if(delay[queue.top().GetOpcode()])
-                delayed.push(queue.top());
+                delayed.push(std::move(queue.top()));
         queue.pop();
     }
 
-    queue = delayed;
-
-    m_botPacketMutex.unlock();
+    queue.swap(delayed);
 }
 
 void PacketHandlingHelper::AddPacket(const WorldPacket& packet)
@@ -278,7 +287,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     AiObjectContext* context = aiObjectContext;
     std::string mapString = WorldPosition(bot).isInstance() ? "I" : std::to_string(bot->GetMapId());
     auto pmo = sPerformanceMonitor.start(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI " + mapString, nullptr, bot->GetMapId(), bot->GetInstanceId());
-    
+
+    if (NeedsVehicleDetach(bot))
+        DetachFromVehicle(bot);
+
     if(aiInternalUpdateDelay > elapsed)
     {
         aiInternalUpdateDelay -= elapsed;
@@ -425,7 +437,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         // normal landing
         if (!fallAfterJump)
         {
+#ifdef MANGOSBOT_ZERO
             bot->m_movementInfo.AddMovementFlag(MOVEFLAG_FALLINGFAR);
+#else
+            bot->m_movementInfo.AddMovementFlag(MOVEFLAG_PENDINGSTOP);
+#endif
 
             WorldPacket stop(MSG_MOVE_STOP);
 #ifdef MANGOSBOT_TWO
@@ -577,6 +593,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         else if (bot->GetTransport())
         {
             WorldPosition botPos(bot);
+            ai::TransportTrace::instance().Event(bot, bot->GetTransport(), "ride", "eject_guard", "master_transport_mismatch");
             bot->GetTransport()->RemovePassenger(bot);
             bot->NearTeleportTo(bot->m_movementInfo.pos.x, bot->m_movementInfo.pos.y, bot->m_movementInfo.pos.z, bot->m_movementInfo.pos.o);
             MANGOS_ASSERT(botPos.fDist(bot) < 500.0f);
@@ -584,17 +601,40 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     }
     else if (!HasRealPlayerMaster() && !bot->IsBeingTeleported() && bot->GetTransport() && bot->GetMapId() == bot->GetTransport()->GetMapId() && !WorldPosition(bot).isOnTransport(bot->GetTransport()) && !isMovingToTransport)
     {
-        if (HasStrategy("debug move", BotState::BOT_STATE_NON_COMBAT))
-        {
-            TellPlayer(GetMaster(), "Jumping off " + std::string(bot->GetTransport()->GetName()));
-        }
+        GenericTransport* transport = bot->GetTransport();
 
-        WorldPosition botPos(bot);
-        bot->GetTransport()->RemovePassenger(bot);
-        bot->NearTeleportTo(bot->m_movementInfo.pos.x, bot->m_movementInfo.pos.y, bot->m_movementInfo.pos.z, bot->m_movementInfo.pos.o);
-        MANGOS_ASSERT(botPos.fDist(bot) < 500.0f);
-        bot->StopMoving();
+        if (bot->GetDistance2d(transport->GetPositionX(), transport->GetPositionY()) > 200.0f)
+        {
+            ai::TransportTrace::instance().Event(bot, transport, "ride", "eject_guard", "detached_far");
+
+            if (MovementAction::IsRiding(this))
+                MovementAction::RideLeave(this, "detached_far");
+
+            transport->RemovePassenger(bot);
+            bot->StopMoving();
+        }
+        else if (MovementAction::IsRiding(this))
+        {
+            ai::TransportTrace::instance().Event(bot, bot->GetTransport(), "ride", "eject_guard", "vmap_ray_miss");
+        }
+        else
+        {
+            if (HasStrategy("debug move", BotState::BOT_STATE_NON_COMBAT))
+            {
+                TellPlayer(GetMaster(), "Jumping off " + std::string(bot->GetTransport()->GetName()));
+            }
+
+            ai::TransportTrace::instance().Event(bot, bot->GetTransport(), "ride", "eject_guard", "vmap_ray_miss");
+
+            WorldPosition botPos(bot);
+            bot->GetTransport()->RemovePassenger(bot);
+            bot->NearTeleportTo(bot->m_movementInfo.pos.x, bot->m_movementInfo.pos.y, bot->m_movementInfo.pos.z, bot->m_movementInfo.pos.o);
+            MANGOS_ASSERT(botPos.fDist(bot) < 500.0f);
+            bot->StopMoving();
+        }
     }
+
+    MovementAction::RideUpdate(this);
 
     // Update facing
     UpdateFaceTarget(elapsed, minimal);
@@ -608,7 +648,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 #endif
 
     // Only update the internal ai when no reaction is running and the internal ai can be updated
-    if(!UpdateAIReaction(elapsed, doMinimalReaction, bot->IsTaxiFlying()) && CanUpdateAIInternal())
+    bool reactionRunning = UpdateAIReaction(elapsed, doMinimalReaction, bot->IsTaxiFlying());
+
+    if (Group const* group = bot->GetGroup();
+        group && !reactionRunning && !inCombat && !isWaiting && TryMountWithGroupMaster(*group))
+        return;
+
+    if (!reactionRunning && CanUpdateAIInternal())
     {
         // Update the delay with the spell cast time
         Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -635,6 +681,25 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
         YieldAIInternalThread(min);
     }
+}
+
+bool PlayerbotAI::TryMountWithGroupMaster(Group const& group)
+{
+    ObjectGuid const leaderGuid = group.GetLeaderGuid();
+    if (!leaderGuid || leaderGuid == bot->GetObjectGuid() || group.IsBattleGroup() ||
+        !bot->IsInWorld() || !bot->IsAlive() || bot->IsMounted() || bot->IsBeingTeleported() ||
+        bot->GetTransport() || bot->GetSession()->isLogingOut() ||
+        bot->IsNonMeleeSpellCasted(false, false, true))
+        return false;
+
+    Player* leader = master && master->GetObjectGuid() == leaderGuid ? master : bot->GetMap()->GetPlayer(leaderGuid);
+    if (!IsSafe(leader) || !leader->IsInWorld() || !MountValue::IsMountCast(leader->GetCurrentSpell(CURRENT_GENERIC_SPELL)))
+        return false;
+
+    if (!HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT) && !HasStrategy("wander", BotState::BOT_STATE_NON_COMBAT))
+        return false;
+
+    return DoSpecificAction("check mount state", Event("group master mount cast"), true);
 }
 
 bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool isStunned)
@@ -1174,7 +1239,7 @@ void PlayerbotAI::OnDeath()
 
                 out << "\"," << std::to_string(adds);
 
-                sPlayerbotAIConfig.log("deaths.csv", out.str().c_str());
+                sPlayerbotAIConfig.logRaw("deaths.csv", out.str());
             }
         }
 
@@ -1262,6 +1327,69 @@ void PlayerbotAI::RunOnOwningThread(Player* target, std::function<void(Player*)>
     });
 }
 
+namespace
+{
+    thread_local bool worldThread = false;
+}
+
+void PlayerbotAI::SetWorldThread()
+{
+    worldThread = true;
+}
+
+bool PlayerbotAI::IsWorldThread()
+{
+    return worldThread;
+}
+
+void PlayerbotAI::RunInWorldThread(std::function<void(Player*)> function)
+{
+    if (!function)
+        return;
+
+    if (IsWorldThread())
+    {
+        function(bot);
+        return;
+    }
+
+    ObjectGuid botGuid = bot->GetObjectGuid();
+    sWorld.GetMessager().AddMessage([botGuid, function](World* /*world*/)
+    {
+        Player* bot = sObjectMgr.GetPlayer(botGuid, false);
+        if (bot && bot->GetPlayerbotAI())
+            function(bot);
+    });
+}
+
+bool PlayerbotAI::RunActionInWorldThread(const std::string& name, Event& event)
+{
+    if (IsWorldThread())
+        return false;
+
+    ObjectGuid ownerGuid = event.getOwner() ? event.getOwner()->GetObjectGuid() : ObjectGuid();
+    std::string source = event.getSource();
+    std::string param = event.getParam();
+    WorldPacket packet(event.getPacket());
+    RunInWorldThread([name, ownerGuid, source, param, packet](Player* bot)
+    {
+        if (!bot->IsInWorld())
+            return;
+
+        Player* owner = nullptr;
+        if (ownerGuid)
+        {
+            owner = sObjectMgr.GetPlayer(ownerGuid);
+            if (!owner)
+                return;
+        }
+
+        WorldPacket eventPacket(packet);
+        bot->GetPlayerbotAI()->DoSpecificAction(name, Event(source, param, eventPacket, owner), true);
+    });
+    return true;
+}
+
 bool PlayerbotAI::SendSummonRequest(Player* summoner, Player* target)
 {
     if (!summoner)
@@ -1343,9 +1471,6 @@ namespace
 
 void PlayerbotAI::LogKillEvents()
 {
-    if (!sPlayerbotAIConfig.hasLog("bot_events.csv"))
-        return;
-
     if (!bot->IsInWorld())
         return;
 
@@ -1353,10 +1478,12 @@ void PlayerbotAI::LogKillEvents()
     if (!map)
         return;
 
+    bool logging = sPlayerbotAIConfig.hasLog("bot_events.csv");
+
     AiObjectContext* context = GetAiObjectContext();
     ObjectGuid target = AI_VALUE(ObjectGuid, "current target");
 
-    auto logIfDead = [this, map](ObjectGuid guid)
+    auto logIfDead = [this, map, logging](ObjectGuid guid)
     {
         if (!guid.IsCreature())
             return;
@@ -1365,10 +1492,18 @@ void PlayerbotAI::LogKillEvents()
         if (!creature || creature->IsAlive())
             return;
 
-        if (!MarkKillLogged(guid))
-            return;
+        if (CountProgressKill(guid))
+        {
+            progressKills++;
+            killTimes.push_back(time(0));
+            while (!killTimes.empty() && time(0) - killTimes.front() > 15 * MINUTE)
+                killTimes.pop_front();
+            while (killTimes.size() > 200)
+                killTimes.pop_front();
+        }
 
-        sPlayerbotAIConfig.logEvent(this, "KillCreature", creature->GetName(), std::to_string(creature->GetEntry()));
+        if (logging && MarkKillLogged(guid))
+            sPlayerbotAIConfig.logEvent(this, "KillCreature", creature->GetName(), std::to_string(creature->GetEntry()));
     };
 
     if (target != m_killWatchTarget)
@@ -1379,6 +1514,70 @@ void PlayerbotAI::LogKillEvents()
     }
 
     logIfDead(target);
+}
+
+void PlayerbotAI::SetStuckDroppedTarget(ObjectGuid guid)
+{
+    if (!guid)
+        return;
+
+    stuckDroppedTarget = guid;
+    stuckDroppedTime = WorldTimer::getMSTime();
+}
+
+bool PlayerbotAI::IsStuckDroppedTarget(ObjectGuid guid) const
+{
+    return guid && guid == stuckDroppedTarget && WorldTimer::getMSTimeDiff(stuckDroppedTime, WorldTimer::getMSTime()) < 60000;
+}
+
+bool PlayerbotAI::CountProgressKill(ObjectGuid guid)
+{
+    time_t now = time(0);
+
+    for (auto it = progressKillRegistry.begin(); it != progressKillRegistry.end();)
+    {
+        if (now - it->second > 60)
+            it = progressKillRegistry.erase(it);
+        else
+            ++it;
+    }
+
+    if (progressKillRegistry.find(guid.GetCounter()) != progressKillRegistry.end())
+        return false;
+
+    progressKillRegistry[guid.GetCounter()] = now;
+    return true;
+}
+
+uint32 PlayerbotAI::GetKillCount(uint32 window) const
+{
+    time_t now = time(0);
+
+    uint32 count = 0;
+    for (time_t killed : killTimes)
+    {
+        if (now - killed <= (time_t)window)
+            count++;
+    }
+
+    return count;
+}
+
+bool PlayerbotAI::IsStuckRearmed(const std::string& check) const
+{
+    if (!sPlayerbotAIConfig.stuckRearmSec)
+        return false;
+
+    auto it = stuckRearm.find(check);
+    if (it == stuckRearm.end())
+        return false;
+
+    return time(0) - it->second < (time_t)sPlayerbotAIConfig.stuckRearmSec;
+}
+
+void PlayerbotAI::MarkStuckRearmed(const std::string& check)
+{
+    stuckRearm[check] = time(0);
 }
 
 void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
@@ -1394,23 +1593,31 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     ExternalEventHelper helper(aiObjectContext);
 
     // chat replies
-    std::list<ChatQueuedReply> delayedResponses;
+    std::queue<ChatQueuedReply> pendingReplies;
     {
         std::scoped_lock lock(chatRepliesMutex);
-        while (!chatReplies.empty())
-        {
-            ChatQueuedReply holder = chatReplies.front();
-            time_t checkTime = holder.m_time;
-            if (checkTime && time(0) < checkTime)
-            {
-                delayedResponses.push_back(holder);
-                chatReplies.pop();
-                continue;
-            }
-            ChatReplyAction::ChatReplyDo(bot, holder.m_type, holder.m_guid1, holder.m_guid2, holder.m_msg, holder.m_chanName, holder.m_name);
-            chatReplies.pop();
-        }
+        if (!chatReplies.empty())
+            pendingReplies.swap(chatReplies);
+    }
 
+    std::list<ChatQueuedReply> delayedResponses;
+    while (!pendingReplies.empty())
+    {
+        ChatQueuedReply holder = pendingReplies.front();
+        time_t checkTime = holder.m_time;
+        if (checkTime && time(0) < checkTime)
+        {
+            delayedResponses.push_back(holder);
+            pendingReplies.pop();
+            continue;
+        }
+        ChatReplyAction::ChatReplyDo(bot, holder.m_type, holder.m_guid1, holder.m_guid2, holder.m_msg, holder.m_chanName, holder.m_name);
+        pendingReplies.pop();
+    }
+
+    if (!delayedResponses.empty())
+    {
+        std::scoped_lock lock(chatRepliesMutex);
         for (std::list<ChatQueuedReply>::iterator i = delayedResponses.begin(); i != delayedResponses.end(); ++i)
         {
             chatReplies.push(*i);
@@ -1461,6 +1668,121 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     LogKillEvents();
 }
 
+bool PlayerbotAI::IsDrivingVehicle(Player* player)
+{
+#ifdef MANGOSBOT_TWO
+    TransportInfo* transportInfo = player->GetTransportInfo();
+    if (!transportInfo || !transportInfo->IsOnVehicle())
+        return false;
+
+    VehicleInfo* vehicleInfo = static_cast<Unit*>(transportInfo->GetTransport())->GetVehicleInfo();
+    if (!vehicleInfo)
+        return false;
+
+    VehicleSeatEntry const* seat = vehicleInfo->GetSeatForPassenger(player);
+    return seat && seat->HasFlag(SEAT_FLAG_CAN_CONTROL);
+#else
+    return false;
+#endif
+}
+
+bool PlayerbotAI::NeedsVehicleDetach(Player* player)
+{
+    if (!IsDrivingVehicle(player))
+        return false;
+
+#ifdef MANGOSBOT_TWO
+    return !static_cast<Unit*>(player->GetTransportInfo()->GetTransport())->GetCharmInfo();
+#else
+    return false;
+#endif
+}
+
+bool PlayerbotAI::DetachFromVehicle(Player* player)
+{
+#ifdef MANGOSBOT_TWO
+    TransportInfo* transportInfo = player->GetTransportInfo();
+    if (!transportInfo || !transportInfo->IsOnVehicle())
+        return false;
+
+    Unit* vehicle = static_cast<Unit*>(transportInfo->GetTransport());
+    if (!vehicle)
+        return false;
+
+    VehicleInfo* vehicleInfo = vehicle->GetVehicleInfo();
+    if (!vehicleInfo || !vehicleInfo->GetSeatForPassenger(player))
+        return false;
+
+    bool const charmInfoMissing = !vehicle->GetCharmInfo();
+    uint32 const vehicleFlags = vehicle->GetUInt32Value(UNIT_FIELD_FLAGS);
+    uint8 const vehiclePvpFlag = vehicle->GetByteValue(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PVP_FLAG);
+    bool const vehicleWalking = vehicle->IsWalking();
+
+    if (charmInfoMissing)
+        vehicle->InitCharmInfo(vehicle);
+
+    vehicleInfo->UnBoard(player, false);
+    vehicle->RemoveSpellsCausingAura(SPELL_AURA_CONTROL_VEHICLE, player->GetObjectGuid());
+    player->RemoveSpellsCausingAura(SPELL_AURA_CONTROL_VEHICLE);
+
+    if (!charmInfoMissing)
+        return true;
+
+    auto restoreFlag = [vehicle, vehicleFlags](uint32 flag)
+    {
+        if (vehicleFlags & flag)
+            vehicle->SetFlag(UNIT_FIELD_FLAGS, flag);
+        else
+            vehicle->RemoveFlag(UNIT_FIELD_FLAGS, flag);
+    };
+
+    restoreFlag(UNIT_FLAG_PLAYER_CONTROLLED);
+    restoreFlag(UNIT_FLAG_IMMUNE_TO_PLAYER);
+    restoreFlag(UNIT_FLAG_IMMUNE_TO_NPC);
+
+    vehicle->SetByteValue(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PVP_FLAG, vehiclePvpFlag);
+
+    if (vehicle->IsCreature() && vehicle->IsWalking() != vehicleWalking)
+        static_cast<Creature*>(vehicle)->SetWalk(vehicleWalking, true);
+
+    vehicle->DeleteCharmInfo();
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool PlayerbotAI::TeleportSafe(Player* who, uint32 mapId, float x, float y, float z, float o, uint32 options)
+{
+    if (!who)
+        return false;
+
+    if (IsDrivingVehicle(who))
+        DetachFromVehicle(who);
+
+    return who->TeleportTo(mapId, x, y, z, o, options);
+}
+
+bool PlayerbotAI::TeleportSafe(Player* who, WorldPosition const& pos, uint32 options)
+{
+    return TeleportSafe(who, pos.getMapId(), pos.getX(), pos.getY(), pos.getZ(), pos.getO(), options);
+}
+
+bool PlayerbotAI::IsTeleportSpell(uint32 spellId)
+{
+    if (spellId == 8690 || spellId == 556)
+        return true;
+
+    SpellEntry const* spellInfo = sServerFacade.LookupSpellInfo(spellId);
+    if (!spellInfo)
+        return false;
+
+    if (!IsSpellHaveEffect(spellInfo, SPELL_EFFECT_TELEPORT_UNITS) && !IsSpellHaveEffect(spellInfo, SPELL_EFFECT_TELEPORT_UNITS_FACE_CASTER))
+        return false;
+
+    return sSpellMgr.GetSpellTargetPosition(spellId) != nullptr;
+}
+
 void PlayerbotAI::HandleTeleportAck()
 {
     if (IsRealPlayer() && bot->IsBeingTeleportedFar())
@@ -1492,25 +1814,6 @@ void PlayerbotAI::HandleTeleportAck()
 	}
     else if (bot->IsBeingTeleportedFar())
     {
-        // guard BG race - bot-only fix for MapManager::CreateInstance assert
-        WorldLocation const& loc = bot->GetTeleportDest();
-        if (MapEntry const* mEntry = sMapStore.LookupEntry(loc.mapid))
-        {
-            if (mEntry->IsBattleGround())
-            {
-                uint32 bgId = bot->GetBattleGroundId();
-                if (!bgId || !sMapMgr.FindMap(loc.mapid, bgId))
-                {
-                    sLog.outError("PlayerbotAI::HandleTeleportAck: bot %s BG %u aborted bgId=%u", bot->GetName(), loc.mapid, bgId);
-                    bot->SetSemaphoreTeleportFar(false);
-                    Reset();
-                    if (IsRealPlayer())
-                        bot->SendHeartBeat();
-                    return;
-                }
-            }
-        }
-
         bot->GetSession()->HandleMoveWorldportAckOpcode();
         SetAIInternalUpdateDelay(urand(2000, 5000));
     }
@@ -1704,6 +2007,15 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
     if (filtered.empty())
         return;
 
+    if (!sPlayerbotAIConfig.commandSeparator.empty() && filtered.find(sPlayerbotAIConfig.commandSeparator) != std::string::npos)
+    {
+        std::vector<std::string> commands;
+        split(commands, filtered, sPlayerbotAIConfig.commandSeparator.c_str());
+        for (const std::string& command : commands)
+            HandleCommand(type, sPlayerbotAIConfig.commandPrefix + command, fromPlayer);
+        return;
+    }
+
     if (filtered.substr(0, 6) == "debug ")
     {
         std::string response = HandleRemoteCommand(filtered.substr(6));
@@ -1828,6 +2140,26 @@ void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
 		SpellInterrupted(spellId);
 		return;
 	}
+    case MSG_CHANNEL_UPDATE:
+    {
+        WorldPacket p(packet);
+        p.rpos(0);
+#ifndef MANGOSBOT_ZERO
+        ObjectGuid casterGuid;
+        p >> casterGuid.ReadAsPacked();
+        if (casterGuid != bot->GetObjectGuid())
+            return;
+#endif
+
+        uint32 timeLeft;
+        p >> timeLeft;
+        // an interrupted channel only ends with MSG_CHANNEL_UPDATE 0, before its time is up
+        if (!timeLeft)
+            if (Spell const* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                if (channel->GetCastedTime())
+                    SpellInterrupted(channel->m_spellInfo->Id);
+        return;
+    }
 	case SMSG_SPELL_DELAYED:
 	{
 		WorldPacket p(packet);
@@ -2314,8 +2646,9 @@ void PlayerbotAI::ChangeEngine(BotState type)
                 out << t->GetName();
             out << ",";
             WorldPosition(bot).printWKT(out);
+            out << sPlayerbotAIConfig.LocationColumns(bot);
 
-            sPlayerbotAIConfig.log("bot_states.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("bot_states.csv", out.str());
         }
 
         currentEngine = engine;
@@ -2567,10 +2900,6 @@ void PlayerbotAI::DoNextAction(bool min)
     {
         if (bot->m_movementInfo.HasMovementFlag(MOVEFLAG_FLYING))
             bot->m_movementInfo.RemoveMovementFlag(MOVEFLAG_FLYING);
-#ifdef MANGOSBOT_ONE
-        if (bot->m_movementInfo.HasMovementFlag(MOVEFLAG_FLYING2))
-            bot->m_movementInfo.RemoveMovementFlag(MOVEFLAG_FLYING2);
-#endif
         if (bot->m_movementInfo.HasMovementFlag(MOVEFLAG_CAN_FLY))
             bot->m_movementInfo.RemoveMovementFlag(MOVEFLAG_CAN_FLY);
         if (bot->m_movementInfo.HasMovementFlag(MOVEFLAG_LEVITATING))
@@ -2611,6 +2940,44 @@ void PlayerbotAI::ChangeStrategy(const std::string& names, BotState type)
             engine->ChangeStrategy(names);
         }
     }
+}
+
+void PlayerbotAI::SaveCombatOrders(bool preserveExisting)
+{
+    if (preserveExisting && hasSavedCombatOrders)
+        return;
+
+    savedCombatOrders.clear();
+    const std::vector<std::string> orderStrategies = { "tank", "heal", "dps assist", "offheal", "passive" };
+    for (const std::string& strategy : orderStrategies)
+    {
+        if (HasStrategy(strategy, BotState::BOT_STATE_COMBAT))
+            savedCombatOrders.push_back(strategy);
+    }
+    savedCombatOrderDelay = aiObjectContext->GetValue<uint8>("wait for attack time")->Get();
+    savedCombatOrderTarget = aiObjectContext->GetValue<std::string>("combat order target")->Get();
+    const std::string resistOrder = aiObjectContext->GetValue<std::string>("resist order")->Get();
+    savedResistOrder = resistOrder.substr(0, resistOrder.find(':'));
+    hasSavedCombatOrders = true;
+}
+
+bool PlayerbotAI::RestoreCombatOrders()
+{
+    if (!hasSavedCombatOrders)
+        return false;
+
+    ChangeStrategy("-tank,-heal,-dps assist,-offheal,-passive", BotState::BOT_STATE_COMBAT);
+    for (const std::string& strategy : savedCombatOrders)
+        ChangeStrategy("+" + strategy, BotState::BOT_STATE_COMBAT);
+    aiObjectContext->GetValue<uint8>("wait for attack time")->Set(savedCombatOrderDelay);
+    aiObjectContext->GetValue<std::string>("combat order target")->Set(savedCombatOrderTarget);
+    hasSavedCombatOrders = false;
+
+    const std::string resistOrder = aiObjectContext->GetValue<std::string>("resist order")->Get();
+    if (resistOrder.substr(0, resistOrder.find(':')) != savedResistOrder)
+        DoSpecificAction("resist", Event("co restore", savedResistOrder.empty() ? "none" : savedResistOrder, GetMaster()), true);
+
+    return true;
 }
 
 void PlayerbotAI::PrintStrategies(Player* requester, BotState type)
@@ -3260,6 +3627,9 @@ std::vector<std::pair<const Quest*, uint32>> PlayerbotAI::GetCurrentQuestsRequir
 
         QuestStatus status = bot->GetQuestStatus(questId);
         const Quest* quest = sObjectMgr.GetQuestTemplate(questId);
+        if (!quest)
+            continue;
+
         for (uint8 i = 0; i < std::size(quest->ReqItemId); ++i)
         {
             if (quest->ReqItemId[i] == itemId)
@@ -3912,10 +4282,10 @@ bool PlayerbotAI::TellPlayerNoFacing(Player* player, std::string text, Playerbot
                 fileName += ".csv";
                 if (!sPlayerbotAIConfig.isLogOpen(fileName))
                     sPlayerbotAIConfig.openLog(fileName, "a", true);
-                sPlayerbotAIConfig.log(fileName, out.str().c_str());
+                sPlayerbotAIConfig.logRaw(fileName, out.str());
             }
             else
-                sPlayerbotAIConfig.log("chat_log.csv", out.str().c_str());
+                sPlayerbotAIConfig.logRaw("chat_log.csv", out.str());
         }
 
         WorldPacket data;
@@ -4044,9 +4414,13 @@ bool PlayerbotAI::HasAura(std::string name, Unit* unit, bool maxStack, bool chec
     if (!unit)
         return false;
 
+    const bool noAuras = unit->GetSpellAuraHolderMap().empty();
+    if (noAuras && maxAuraAmount != 0)
+        return false;
+
     std::wstring wnamepart;
 
-    std::vector<uint32> ids = chatHelper.SpellIds(name);
+    const auto& ids = chatHelper.SpellIds(name);
 
     if (ids.empty())
     {
@@ -4057,14 +4431,27 @@ bool PlayerbotAI::HasAura(std::string name, Unit* unit, bool maxStack, bool chec
         wstrToLower(wnamepart);
     }
 
+    if (noAuras)
+        return maxAuraAmount == 0;
+
+    int firstType = SPELL_AURA_BIND_SIGHT;
+    int endType = TOTAL_AURAS;
+    if (auraTypeId != TOTAL_AURAS)
+    {
+        if (auraTypeId < firstType || auraTypeId >= endType)
+            return maxAuraAmount == 0;
+
+        firstType = auraTypeId;
+        endType = auraTypeId + 1;
+    }
+    else if (!ids.empty() && std::none_of(ids.begin(), ids.end(), [unit](uint32 id) { return unit->HasAura(id); }))
+        return maxAuraAmount == 0;
+
     int auraAmount = 0;
 
-	for (uint32 auraType = SPELL_AURA_BIND_SIGHT; auraType < TOTAL_AURAS; auraType++)
-	{
-        if (auraTypeId != TOTAL_AURAS && auraType != auraTypeId)
-            continue;
-
-		Unit::AuraList const& auras = unit->GetAurasByType((AuraType)auraType);
+    for (int auraType = firstType; auraType < endType; ++auraType)
+    {
+        Unit::AuraList const& auras = unit->GetAurasByType((AuraType)auraType);
 
         if (auras.empty())
             continue;
@@ -4157,7 +4544,7 @@ Aura* PlayerbotAI::GetAura(uint32 spellId, Unit* unit, bool checkIsOwner)
             {
                 if (checkIsOwner)
                 {
-                    if (aura->GetHolder() && aura->GetHolder()->GetCasterGuid() == bot->GetObjectGuid())
+                    if (auraTmp->GetHolder() && auraTmp->GetHolder()->GetCasterGuid() == bot->GetObjectGuid())
                     {
                         aura = auraTmp;
                         break;
@@ -4177,10 +4564,10 @@ Aura* PlayerbotAI::GetAura(uint32 spellId, Unit* unit, bool checkIsOwner)
 
 Aura* PlayerbotAI::GetAura(std::string name, Unit* unit, bool checkIsOwner)
 {
-    if (!name.empty() && unit)
+    if (!name.empty() && unit && !unit->GetSpellAuraHolderMap().empty())
     {
         std::wstring wnamepart;
-        std::vector<uint32> ids = chatHelper.SpellIds(name);
+        const auto& ids = chatHelper.SpellIds(name);
 
         if (ids.empty())
         {
@@ -4190,6 +4577,8 @@ Aura* PlayerbotAI::GetAura(std::string name, Unit* unit, bool checkIsOwner)
 
             wstrToLower(wnamepart);
         }
+        else if (std::none_of(ids.begin(), ids.end(), [unit](uint32 id) { return unit->HasAura(id); }))
+            return nullptr;
 
         for (uint32 auraType = SPELL_AURA_BIND_SIGHT; auraType < TOTAL_AURAS; auraType++)
         {
@@ -4240,6 +4629,9 @@ Aura* PlayerbotAI::GetAura(std::string name, Unit* unit, bool checkIsOwner)
 std::vector<Aura*> PlayerbotAI::GetAuras(Unit* unit, bool allAuras, bool positive)
 {
     std::vector<Aura*> outAuras;
+    if (!unit || unit->GetSpellAuraHolderMap().empty())
+        return outAuras;
+
     for (uint32 auraType = SPELL_AURA_BIND_SIGHT; auraType < TOTAL_AURAS; auraType++)
     {
         Unit::AuraList const& auras = unit->GetAurasByType((AuraType)auraType);
@@ -4907,6 +5299,12 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget, bool
     if (!target)
         target = bot;
 
+    if (target == bot && IsDrivingVehicle(bot) && IsTeleportSpell(spellId))
+    {
+        DetachFromVehicle(bot);
+        StopMoving();
+    }
+
     Pet* pet = bot->GetPet();
     if (pet && pet->HasSpell(spellId))
     {
@@ -4925,7 +5323,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget, bool
 	//bot->clearUnitState(UNIT_STAT_FOLLOW);
 
 	bool failWithDelay = false;
-    if (!bot->IsStandState())
+    // Respect native seated-casting permissions for eating and drinking.
+    SpellEntry const* sitCheckInfo = sServerFacade.LookupSpellInfo(spellId);
+    if (!bot->IsStandState() && !(sitCheckInfo && sitCheckInfo->HasAttribute(SPELL_ATTR_ALLOW_WHILE_SITTING)))
     {
         bot->SetStandState(UNIT_STAND_STATE_STAND);
         failWithDelay = true;
@@ -6112,11 +6512,9 @@ bool IsAlliance(uint8 race)
 
 uint32 PlayerbotAI::GetFixedBotNumber(BotTypeNumber typeNumber, uint32 maxNum, float cyclePerMin, bool ignoreGuid)
 {
-    uint8 seedNumber = uint8(typeNumber);
-    std::mt19937 rng(seedNumber);
-    uint32 randseed = rng();                                       //Seed random number
-    uint32 randnum = randseed;                                     //Semi-random.
-    
+    static const uint32 activitySeed = std::mt19937(uint8(BotTypeNumber::ACTIVITY_TYPE_NUMBER))();
+    uint32 randnum = typeNumber == BotTypeNumber::ACTIVITY_TYPE_NUMBER ? activitySeed : std::mt19937(uint8(typeNumber))();
+
     if (!ignoreGuid)
         randnum += bot->GetGUIDLow();                              //but fixed number for each bot.
 
@@ -7172,6 +7570,7 @@ float PlayerbotAI::GetRange(std::string type)
     if (type == "heal") return sPlayerbotAIConfig.healDistance;
     if (type == "follow") return sPlayerbotAIConfig.followDistance;
     if (type == "guard") return sPlayerbotAIConfig.sightDistance;
+    if (type == "loot") return sPlayerbotAIConfig.lootDistance;
     if (type == "followraid") return sPlayerbotAIConfig.raidFollowDistance;
     if (type == "wandermin") return sPlayerbotAIConfig.wanderMinDistance;
     if (type == "wandermax") return sPlayerbotAIConfig.wanderMaxDistance;
@@ -8666,8 +9065,14 @@ void PlayerbotAI::EnchantItemT(uint32 spellid, uint8 slot, Item* item)
       return;
    }
 
-   if (!((1 << pItem->GetProto()->SubClass) & spellInfo->EquippedItemSubClassMask) &&
-      !((1 << pItem->GetProto()->InventoryType) & spellInfo->EquippedItemInventoryTypeMask))
+   // Every restriction the spell sets must match, not just one of them: a ring
+   // otherwise passes on the sub class bit alone and gets a chest enchant.
+   if ((spellInfo->EquippedItemClass >= 0 &&
+        uint32(spellInfo->EquippedItemClass) != pItem->GetProto()->Class) ||
+       (spellInfo->EquippedItemSubClassMask &&
+        !((uint32(1) << pItem->GetProto()->SubClass) & uint32(spellInfo->EquippedItemSubClassMask))) ||
+       (spellInfo->EquippedItemInventoryTypeMask &&
+        !((uint32(1) << pItem->GetProto()->InventoryType) & uint32(spellInfo->EquippedItemInventoryTypeMask))))
    {
 
       sLog.outError("%s: items could not be enchanted, wrong item type equipped", bot->GetName());
@@ -8771,21 +9176,10 @@ bool PlayerbotAI::CanMove()
     {
         return false;
     }
-#ifdef MANGOSBOT_ONE
     if (bot->IsFalling())
     {
         return false;
     }
-    if (bot->IsJumping())
-    {
-        return false;
-    }
-#else
-    if (bot->IsFalling())
-    {
-        return false;
-    }
-#endif
 
     MotionMaster& mm = *bot->GetMotionMaster();
     MovementGeneratorType currentMotion = mm.GetCurrentMovementGeneratorType();
@@ -8833,11 +9227,24 @@ void PlayerbotAI::StopMoving()
     }
     
     bot->InterruptMoving(true);
+
+    Position pos = bot->GetPosition();
+
+    bool airborne = bot->IsFlying() || bot->IsFreeFlying() || IsJumping() || bot->IsFalling() ||
+        bot->m_movementInfo.HasMovementFlag(MOVEFLAG_FALLINGFAR) ||
+        bot->m_movementInfo.HasMovementFlag(MOVEFLAG_HOVER) ||
+        bot->m_movementInfo.HasMovementFlag(MOVEFLAG_LEVITATING);
+
+    if (!bot->GetTransport() && !airborne && !bot->IsInWater() && !sServerFacade.IsUnderwater(bot))
+    {
+        float groundZ = pos.z;
+        bot->UpdateAllowedPositionZ(pos.x, pos.y, pos.z);
+        if (fabs(pos.z - groundZ) > 0.1f)
+            bot->Relocate(pos.x, pos.y, pos.z, pos.o);
+    }
+
     MovementInfo mInfo = bot->m_movementInfo;
-    float x, y, z;
-    bot->GetPosition(x, y, z);
-    float o = bot->GetPosition().o;
-    mInfo.ChangePosition(x, y, z, o);
+    mInfo.ChangePosition(pos.x, pos.y, pos.z, pos.o);
     WorldPacket data(MSG_MOVE_STOP);
 #ifdef MANGOSBOT_TWO
     data << bot->GetObjectGuid().WriteAsPacked();

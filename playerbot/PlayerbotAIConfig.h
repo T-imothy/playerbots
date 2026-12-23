@@ -4,6 +4,10 @@
 #include "Talentspec.h"
 #include "Globals/SharedDefines.h"
 #include "SystemConfig.h"
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <set>
 
 class Player;
 class PlayerbotMgr;
@@ -108,22 +112,28 @@ public:
     bool IsInRandomAccountList(uint32 id);
     bool IsFreeAltBot(uint32 guid);
     bool IsFreeAltBot(Player* player) {return IsFreeAltBot(player->GetGUIDLow());}
+    void RebuildFreeAltBotGuids();
     bool IsInRandomQuestItemList(uint32 id);
 	bool IsInPvpProhibitedZone(uint32 id);
 
     bool enabled;
     bool allowGuildBots;
     bool allowMultiAccountAltBots;
-    uint32 globalCoolDown, reactDelay, maxWaitForMove, expireActionTime, dispelAuraDuration, passiveDelay, repeatDelay,
+    uint32 globalCoolDown, reactDelay, maxWaitForMove, expireActionTime, dispelAuraDuration, passiveDelay, repeatDelay, choreTravelBudget,
         errorDelay, rpgDelay, sitDelay, returnDelay, lootDelay;
-    float sightDistance, spellDistance, reactDistance, grindDistance, lootDistance, groupMemberLootDistance, groupMemberLootDistanceWithActiveMaster,
+    float sightDistance, spellDistance, reactDistance, grindDistance, lootDistance, lootDistanceMax, groupMemberLootDistance, groupMemberLootDistanceWithActiveMaster,
         gatheringDistance, groupMemberGatheringDistance, groupMemberGatheringDistanceWithActiveMaster, shootDistance,
         fleeDistance, tooCloseDistance, meleeDistance, followDistance, raidFollowDistance, wanderMinDistance, wanderMaxDistance, whisperDistance, contactDistance,
         aoeRadius, rpgDistance, targetPosRecalcDistance, farDistance, healDistance, aggroDistance, proximityDistance, maxFreeMoveDistance, freeMoveDelay, walkDistance;
     uint32 criticalHealth, lowHealth, mediumHealth, almostFullHealth;
+    uint32 saveManaThreshold;
     uint32 lowMana, mediumMana;
 
     uint32 openGoSpell;
+    bool partyBotOnly;
+    bool IsPartyBotOnly() const { return enabled && partyBotOnly; }
+    static bool IsPartyBotBannedStrategy(const std::string& name);
+    static std::string FilterPartyBotStrategies(const std::string& strategies);
     bool randomBotAutologin;
     BotAutoLogin botAutologin;
     std::string randomBotMapsAsString;
@@ -134,6 +144,8 @@ public:
     std::list<uint32> randomBotQuestIds;
     std::list<uint32> immuneSpellIds;
     std::list<std::pair<uint32, uint32>> freeAltBots;
+    std::shared_ptr<const std::set<uint32>> freeAltBotGuids = std::make_shared<const std::set<uint32>>();
+    std::mutex freeAltBotGuidsLock;
     std::list<std::string> toggleAlwaysOnlineAccounts;
     std::list<std::string> toggleAlwaysOnlineChars;
     bool enableRandomTeleports;
@@ -141,6 +153,7 @@ public:
     uint32 randomBotTeleportDistance;
     bool randomBotTeleportNearPlayer;
     uint32 transportTeleportType;
+    uint32 transportTrace;
     uint32 randomBotTeleportNearPlayerMaxAmount;
     float randomBotTeleportNearPlayerMaxAmountRadius;
     uint32 randomBotTeleportMinInterval, randomBotTeleportMaxInterval;
@@ -191,6 +204,7 @@ public:
     uint32 actionHistorySize;   // per-bot action history ring buffer (0 = off)
     bool fleeingEnabled;
     uint32 motionlessGiveUpSec;
+    uint32 stuckRearmSec;
     bool summonAtInnkeepersEnabled;
     std::string combatStrategies, nonCombatStrategies, reactStrategies, deadStrategies;
     std::string randomBotCombatStrategies, randomBotNonCombatStrategies, randomBotReactStrategies, randomBotDeadStrategies;
@@ -325,6 +339,8 @@ public:
 
     bool talentsInPublicNote;
     bool nonGmFreeSummon;
+    uint32 botAddCost;
+    uint32 botSummonCost;
 
     BotSelfBotLevel selfBotLevel;
     uint32 iterationsPerTick;
@@ -357,6 +373,11 @@ public:
     std::vector<std::string> startupRunTests;
     bool startupRunTestsPending = false;
 
+    uint32 autoTestIntervalMin = 0;
+    uint32 autoTestSmokePerTick = 3;
+    std::string autoTestSample;
+    std::vector<std::string> autoTestSmokeTests;
+
     bool jumpInBg;
     bool jumpWithPlayer;
     bool jumpFollow;
@@ -377,6 +398,11 @@ public:
     std::list<std::string> debugFilter;
 
     std::unordered_map <std::string, std::pair<FILE*, bool>> logFiles;
+
+    bool logArchiveOnBoot = false;
+    uint32 logArchiveKeepBoots = 10;
+    uint32 liveMapSampleSec = 5;
+    std::string bootStamp;
 
     uint32 botCheatMask = 0;
     uint32 rndBotCheatMask = 0;
@@ -420,7 +446,12 @@ public:
     bool hasLog(std::string fileName) { return std::find(allowedLogFiles.begin(), allowedLogFiles.end(), fileName) != allowedLogFiles.end(); };
     bool openLog(std::string fileName, char const* mode = "a", bool haslog = false);
     bool isLogOpen(std::string fileName) { auto it = logFiles.find(fileName); return it != logFiles.end() && it->second.second;}
-    void log(std::string fileName, const char* str, ...);
+    void log(std::string fileName, const char* str, ...) ATTR_PRINTF(3, 4);
+    void logRaw(std::string fileName, const std::string& text);
+    void openBootLog(std::string fileName, const std::string& header = "");
+    std::string GetLogsDir();
+    std::string GetBootStamp();
+    std::string LocationColumns(Player* bot, bool withWmo = false);
 
     void logEvent(PlayerbotAI* ai, std::string eventName, std::string info1 = "", std::string info2 = "");
     void logEvent(PlayerbotAI* ai, std::string eventName, ObjectGuid guid, std::string info2);

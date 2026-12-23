@@ -11,6 +11,7 @@
 #include "TellLosAction.h"
 #include "playerbot/strategy/values/ItemUsageValue.h"
 #include "playerbot/strategy/values/ItemCountValue.h"
+#include "playerbot/strategy/values/QuestValues.h"
 #include "playerbot/TravelMgr.h"
 
 using namespace ai;
@@ -597,6 +598,15 @@ bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, Ga
             }
         }
 
+        if (!validTarget && gameObject && gameObject->IsSpawned() &&
+            (spellInfo->EffectImplicitTargetA[0] == TARGET_GAMEOBJECT ||
+             spellInfo->EffectImplicitTargetA[0] == TARGET_GAMEOBJECT_SCRIPT_NEAR_CASTER))
+        {
+            gameObjectTarget = gameObject;
+            targets.setGOTarget(gameObject);
+            validTarget = true;
+        }
+
         if (spellTargets & TARGET_FLAG_ITEM && !validTarget)
         {
             if (item)
@@ -629,6 +639,14 @@ bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, Ga
             }
         }
         
+        if (!validTarget && unit && spellInfo->EffectImplicitTargetA[0] == TARGET_UNIT_SCRIPT_NEAR_CASTER &&
+            bot->IsWithinDistInMap(unit, GetSpellMaxRange(sServerFacade.LookupSpellRangeEntry(spellInfo->rangeIndex))))
+        {
+            unitTarget = unit;
+            targets.setUnitTarget(unit);
+            validTarget = true;
+        }
+
         if (!validTarget)
         {
             targets.setUnitTarget(bot);
@@ -674,6 +692,12 @@ bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, Ga
                 ai->StopMoving();
             }
 
+            if (PlayerbotAI::IsDrivingVehicle(bot) && PlayerbotAI::IsTeleportSpell(spellInfo->Id))
+            {
+                PlayerbotAI::DetachFromVehicle(bot);
+                ai->StopMoving();
+            }
+
             const SpellCastResult result = spell->ForceSpellStart(&targets);
 
             // Check for using item on trade item
@@ -685,7 +709,7 @@ bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, Ga
 
             if (successCast)
             {
-                if (itemUsed == nullptr && ai->HasCheat(BotCheatMask::item))
+                if (itemUsed == nullptr && ai->HasCheat(BotCheatMask::item) && spell->GetCastTime() == 0)
                 {
                     if (!HasItemCooldown(itemId))
                     {
@@ -1001,6 +1025,59 @@ bool UseAction::OpenItem(Player* requester, Item* item)
 }
 
 
+bool UseQuestItemAction::isUseful()
+{
+    return !bot->IsInCombat() && !bot->IsTaxiFlying();
+}
+
+bool UseQuestItemAction::Execute(Event& event)
+{
+    CanUseItemOn::ItemUse use = CanUseItemOn::GetQuestItemUse(ai);
+
+    if (!use.item)
+        return false;
+
+    ObjectGuid targetGuid = use.unit ? use.unit->GetObjectGuid() :
+        (use.gameObject ? use.gameObject->GetObjectGuid() : bot->GetObjectGuid());
+
+    Value<std::map<ObjectGuid, time_t>>* usedValue = context->GetValue<std::map<ObjectGuid, time_t>>("quest item used targets");
+    std::map<ObjectGuid, time_t> usedTargets = usedValue->Get();
+    time_t now = time(nullptr);
+
+    for (auto used = usedTargets.begin(); used != usedTargets.end();)
+    {
+        if (used->second <= now)
+            used = usedTargets.erase(used);
+        else
+            ++used;
+    }
+
+    usedTargets[targetGuid] = now + 20;
+    usedValue->Set(usedTargets);
+
+    if (bot->IsMoving())
+        ai->StopMoving();
+
+    if (bot->IsMounted())
+        ai->Unmount();
+
+    uint32 itemId = use.item->GetProto()->ItemId;
+    bool cast = false;
+
+    if (use.unit)
+        cast = UseItem(nullptr, itemId, use.unit);
+    else if (use.gameObject)
+        cast = UseItem(nullptr, itemId, use.gameObject);
+    else
+        cast = UseItem(nullptr, itemId, static_cast<Unit*>(bot));
+
+    if (!cast)
+        return false;
+
+    SetDuration(GetDuration() + 2000);
+    return true;
+}
+
 bool UseAction::HasItemCooldown(uint32 itemId) const
 {
     const ItemPrototype* proto = sObjectMgr.GetItemPrototype(itemId);
@@ -1164,7 +1241,9 @@ bool UseItemIdAction::isPossible()
         return false;
 
     ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
-    if (!proto)
+    // Match the eligibility check UseItemInternal does, so an item the bot
+    // cannot use is not reported as possible.
+    if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK)
         return false;
 
     if (HasItemCooldown(itemId))
@@ -1417,7 +1496,7 @@ bool UseRandomQuestItemAction::Execute(Event& event)
         if (proto->StartQuest)
         {
             Quest const* qInfo = sObjectMgr.GetQuestTemplate(proto->StartQuest);
-            if (bot->CanTakeQuest(qInfo, false))
+            if (qInfo && bot->CanTakeQuest(qInfo, false))
             {
                 item = questItem;
                 break;

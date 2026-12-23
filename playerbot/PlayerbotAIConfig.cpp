@@ -18,6 +18,9 @@
 #include <regex>
 #include <fstream>
 #include <sstream>
+#include <filesystem>
+#include <sys/stat.h>
+#include <cctype>
 #include "PlayerbotLoginMgr.h"
 
 std::vector<std::string> ConfigAccess::GetValues(const std::string& name) const
@@ -107,6 +110,7 @@ bool PlayerbotAIConfig::Initialize()
     BarGoLink::SetOutputState(config.GetBoolDefault("AiPlayerbot.ShowProgressBars", false));
     globalCoolDown = (uint32) config.GetIntDefault("AiPlayerbot.GlobalCooldown", 500);
     maxWaitForMove = config.GetIntDefault("AiPlayerbot.MaxWaitForMove", 3000);
+    choreTravelBudget = config.GetIntDefault("AiPlayerbot.ChoreTravelBudget", 1000);
     expireActionTime = config.GetIntDefault("AiPlayerbot.ExpireActionTime", 5000);
     dispelAuraDuration = config.GetIntDefault("AiPlayerbot.DispelAuraDuration", 2000);
     reactDelay = (uint32) config.GetIntDefault("AiPlayerbot.ReactDelay", 100);
@@ -129,6 +133,7 @@ bool PlayerbotAIConfig::Initialize()
     grindDistance = config.GetFloatDefault("AiPlayerbot.GrindDistance", 75.0f);
     aggroDistance = config.GetFloatDefault("AiPlayerbot.AggroDistance", 22.0f);
     lootDistance = config.GetFloatDefault("AiPlayerbot.LootDistance", 25.0f);
+    lootDistanceMax = config.GetFloatDefault("AiPlayerbot.LootDistanceMax", 50.0f);
     groupMemberLootDistance = config.GetFloatDefault("AiPlayerbot.GroupMemberLootDistance", 15.0f);
     groupMemberLootDistanceWithActiveMaster = config.GetFloatDefault("AiPlayerbot.GroupMemberLootDistanceWithActiveMaster", 10.0f);
     gatheringDistance = config.GetFloatDefault("AiPlayerbot.GatheringDistance", 15.0f);
@@ -151,6 +156,7 @@ bool PlayerbotAIConfig::Initialize()
     criticalHealth = config.GetIntDefault("AiPlayerbot.CriticalHealth", 20);
     lowHealth = config.GetIntDefault("AiPlayerbot.LowHealth", 50);
     mediumHealth = config.GetIntDefault("AiPlayerbot.MediumHealth", 70);
+    saveManaThreshold = std::clamp(config.GetIntDefault("AiPlayerbot.SaveManaThreshold", 60), 0, 100);
     almostFullHealth = config.GetIntDefault("AiPlayerbot.AlmostFullHealth", 90);
     lowMana = config.GetIntDefault("AiPlayerbot.LowMana", 15);
     mediumMana = config.GetIntDefault("AiPlayerbot.MediumMana", 40);
@@ -206,6 +212,10 @@ bool PlayerbotAIConfig::Initialize()
     LoadList<std::list<uint32> >(config.GetStringDefault("AiPlayerbot.RandomBotQuestIds", "7848,3802,5505,6502,7761,9378"), randomBotQuestIds);
     LoadList<std::list<uint32> >(config.GetStringDefault("AiPlayerbot.ImmuneSpellIds", ""), immuneSpellIds);
 
+    partyBotOnly = config.GetBoolDefault("AiPlayerbot.PartyBotOnly", false);
+    if (partyBotOnly && enabled)
+        sLog.outString("PartyBotOnly: bots exist only when added by a real player from their own account; the random bot population is disabled");
+
     botAutologin = BotAutoLogin(config.GetIntDefault("AiPlayerbot.BotAutologin", 0));
     randomBotAutologin = config.GetBoolDefault("AiPlayerbot.RandomBotAutologin", true);
     randomBotAutoCreate = config.GetBoolDefault("AiPlayerbot.RandomBotAutoCreate", true);
@@ -229,6 +239,7 @@ bool PlayerbotAIConfig::Initialize()
     
     randomBotTeleportDistance = config.GetIntDefault("AiPlayerbot.RandomBotTeleportDistance", 1000);
     transportTeleportType = config.GetIntDefault("AiPlayerbot.TransportTeleportType", 2);
+    transportTrace = config.GetIntDefault("AiPlayerbot.TransportTrace", 0);
     randomBotTeleportNearPlayer = config.GetBoolDefault("AiPlayerbot.RandomBotTeleportNearPlayer", false);
     randomBotTeleportNearPlayerMaxAmount = config.GetIntDefault("AiPlayerbot.RandomBotTeleportNearPlayerMaxAmount", 0);
     randomBotTeleportNearPlayerMaxAmountRadius = config.GetFloatDefault("AiPlayerbot.RandomBotTeleportNearPlayerMaxAmountRadius", 0.0f);
@@ -256,6 +267,7 @@ bool PlayerbotAIConfig::Initialize()
     actionHistorySize = (uint32)config.GetIntDefault("AiPlayerbot.ActionHistorySize", 0);
     fleeingEnabled = config.GetBoolDefault("AiPlayerbot.FleeingEnabled", true);
     motionlessGiveUpSec = (uint32)config.GetIntDefault("AiPlayerbot.MotionlessGiveUpSec", 30);
+    stuckRearmSec = (uint32)config.GetIntDefault("AiPlayerbot.StuckRearmSec", 300);
     summonAtInnkeepersEnabled = config.GetBoolDefault("AiPlayerbot.SummonAtInnkeepersEnabled", true);
     randomBotMinLevel = config.GetIntDefault("AiPlayerbot.RandomBotMinLevel", 1);
     randomBotMaxLevel = config.GetIntDefault("AiPlayerbot.RandomBotMaxLevel", 255);
@@ -361,6 +373,43 @@ bool PlayerbotAIConfig::Initialize()
     startupRunTestsPending = !startupRunTests.empty();
     if (startupRunTestsPending)
         sLog.outString("Loaded %u startup runtest entries from config", static_cast<uint32>(startupRunTests.size()));
+
+    autoTestIntervalMin = static_cast<uint32>(std::max(0, config.GetIntDefault("AiPlayerbot.AutoTestIntervalMin", 0)));
+    autoTestSmokePerTick = static_cast<uint32>(std::max(1, config.GetIntDefault("AiPlayerbot.AutoTestSmokePerTick", 3)));
+    autoTestSample = boost::algorithm::trim_copy(config.GetStringDefault("AiPlayerbot.AutoTestSample", ""));
+    autoTestSmokeTests.clear();
+
+    if (autoTestIntervalMin)
+    {
+        const std::string smokeFile = boost::algorithm::trim_copy(config.GetStringDefault("AiPlayerbot.AutoTestSmokeFile", ""));
+        std::ifstream smokeStream(smokeFile.c_str());
+        if (smokeFile.empty())
+            sLog.outError("AiPlayerbot.AutoTestIntervalMin is %u but AiPlayerbot.AutoTestSmokeFile is empty: the trickle queues only its sample", autoTestIntervalMin);
+        else if (!smokeStream)
+            sLog.outError("AiPlayerbot.AutoTestSmokeFile '%s' could not be read: the trickle queues only its sample", smokeFile.c_str());
+        else
+        {
+            std::string line;
+            while (std::getline(smokeStream, line))
+            {
+                const size_t comment = line.find('#');
+                if (comment != std::string::npos)
+                    line.erase(comment);
+
+                line = boost::algorithm::trim_copy(line);
+                if (line.empty())
+                    continue;
+
+                const size_t nameEnd = line.find_first_of(" \t");
+                autoTestSmokeTests.push_back(nameEnd == std::string::npos ? line : line.substr(0, nameEnd));
+            }
+
+            sLog.outString("Loaded %u autotest smoke tests from %s", static_cast<uint32>(autoTestSmokeTests.size()), smokeFile.c_str());
+        }
+    }
+#else
+    if (config.GetIntDefault("AiPlayerbot.AutoTestIntervalMin", 0) > 0)
+        sLog.outString("AiPlayerbot.AutoTestIntervalMin is set but this build has GenerateBotTests off: the autotest trickle is disabled");
 #endif
     
 
@@ -463,6 +512,9 @@ bool PlayerbotAIConfig::Initialize()
     rndBotCheatMask = uint32(CheatAction::GetCheatMask(config.GetStringDefault("AiPlayerbot.RndBotCheats", "taxi,item,breath")));    
 
     LoadListString<std::list<std::string>>(config.GetStringDefault("AiPlayerbot.AllowedLogFiles", ""), allowedLogFiles);
+    logArchiveOnBoot = config.GetBoolDefault("AiPlayerbot.LogArchiveOnBoot", false);
+    logArchiveKeepBoots = config.GetIntDefault("AiPlayerbot.LogArchiveKeepBoots", 10);
+    liveMapSampleSec = std::max(1, config.GetIntDefault("AiPlayerbot.LiveMapSampleSec", 5));
     LoadListString<std::list<std::string>>(config.GetStringDefault("AiPlayerbot.DebugFilter", "add gathering loot,check values,emote,check mount state,jump"), debugFilter);
 
     worldBuffs.clear();
@@ -627,6 +679,8 @@ bool PlayerbotAIConfig::Initialize()
     shareTargets = config.GetBoolDefault("AiPlayerbot.ShareTargets", true);
     globalSoundEffects = config.GetBoolDefault("AiPlayerbot.GlobalSoundEffects", false);
     nonGmFreeSummon = config.GetBoolDefault("AiPlayerbot.NonGmFreeSummon", false);
+    botAddCost = (uint32)std::max<int32>(0, config.GetIntDefault("AiPlayerbot.BotAddCost", 0));
+    botSummonCost = (uint32)std::max<int32>(0, config.GetIntDefault("AiPlayerbot.BotSummonCost", 0));
 
     //SPP automation
     autoPickReward = config.GetStringDefault("AiPlayerbot.AutoPickReward", "no");
@@ -840,11 +894,62 @@ bool PlayerbotAIConfig::IsInRandomAccountList(uint32 id)
 
 bool PlayerbotAIConfig::IsFreeAltBot(uint32 guid)
 {
-    for (auto bot : freeAltBots)
-        if (bot.second == guid)
-            return true;
+    std::shared_ptr<const std::set<uint32>> guids;
+    {
+        std::lock_guard<std::mutex> lock(freeAltBotGuidsLock);
+        guids = freeAltBotGuids;
+    }
+    return guids->find(guid) != guids->end();
+}
 
-    return false;
+void PlayerbotAIConfig::RebuildFreeAltBotGuids()
+{
+    std::set<uint32> guids;
+    for (const auto& bot : freeAltBots)
+        guids.insert(bot.second);
+
+    std::shared_ptr<const std::set<uint32>> snapshot = std::make_shared<const std::set<uint32>>(std::move(guids));
+
+    std::lock_guard<std::mutex> lock(freeAltBotGuidsLock);
+    freeAltBotGuids = std::move(snapshot);
+}
+
+bool PlayerbotAIConfig::IsPartyBotBannedStrategy(const std::string& name)
+{
+    static const std::set<std::string> banned = { "grind", "travel", "tfish", "gather", "maintenance", "free", "bg", "lfg", "start duel", "attack tagged", "dksquest" };
+    if (banned.find(name) != banned.end())
+        return true;
+
+    if (name.compare(0, 7, "travel ") == 0)
+        return true;
+
+    return name.compare(0, 3, "rpg") == 0 && name != "rpg jump";
+}
+
+std::string PlayerbotAIConfig::FilterPartyBotStrategies(const std::string& strategies)
+{
+    std::string result;
+    std::stringstream stream(strategies);
+    std::string token;
+    while (std::getline(stream, token, ','))
+    {
+        const size_t first = token.find_first_not_of(" +-~");
+        if (first == std::string::npos)
+            continue;
+
+        const size_t last = token.find_last_not_of(' ');
+        const std::string name = token.substr(first, last - first + 1);
+        const bool removal = token[token.find_first_not_of(' ')] == '-';
+        if (!removal && IsPartyBotBannedStrategy(name))
+            continue;
+
+        if (!result.empty())
+            result += ",";
+
+        result += token;
+    }
+
+    return result;
 }
 
 bool PlayerbotAIConfig::IsInRandomQuestItemList(uint32 id)
@@ -989,6 +1094,8 @@ void PlayerbotAIConfig::loadFreeAltBotAccounts()
 
         } while (results->NextRow());
     }
+
+    RebuildFreeAltBotGuids();
 }
 
 std::string PlayerbotAIConfig::GetTimestampStr()
@@ -1065,6 +1172,149 @@ void PlayerbotAIConfig::log(std::string fileName, const char* str, ...)
     fflush(stdout);
 }
 
+void PlayerbotAIConfig::logRaw(std::string fileName, const std::string& text)
+{
+    if (text.empty())
+        return;
+
+    std::lock_guard<std::mutex> guard(m_logMtx);
+
+    if (!isLogOpen(fileName))
+        if (!openLog(fileName, "a"))
+            return;
+
+    FILE* file = logFiles.find(fileName)->second.first;
+    if (!file)
+        return;
+
+    fwrite(text.data(), 1, text.size(), file);
+    if (text.back() != '\n')
+        fputc('\n', file);
+    fflush(file);
+}
+
+std::string PlayerbotAIConfig::GetLogsDir()
+{
+    std::string dir = sConfig.GetStringDefault("LogsDir");
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+        dir.append("/");
+    return dir;
+}
+
+std::string PlayerbotAIConfig::GetBootStamp()
+{
+    if (bootStamp.empty())
+    {
+        time_t t = time(nullptr);
+        char stamp[24];
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", localtime(&t));
+        bootStamp = stamp;
+    }
+    return bootStamp;
+}
+
+void PlayerbotAIConfig::openBootLog(std::string fileName, const std::string& header)
+{
+    if (!hasLog(fileName))
+        return;
+
+    if (logArchiveOnBoot)
+    {
+        auto it = logFiles.find(fileName);
+        if (it != logFiles.end() && it->second.second && it->second.first)
+        {
+            fclose(it->second.first);
+            it->second.first = nullptr;
+            it->second.second = false;
+        }
+
+        std::string dir = GetLogsDir();
+        std::string path = dir + fileName;
+        size_t dot = fileName.find_last_of('.');
+        std::string stem = dot == std::string::npos ? fileName : fileName.substr(0, dot);
+        std::string ext = dot == std::string::npos ? "" : fileName.substr(dot);
+
+        bool keepData = false;
+        std::error_code ec;
+        if (std::filesystem::exists(path, ec) && std::filesystem::file_size(path, ec) > 0)
+        {
+            struct stat info;
+            time_t written = stat(path.c_str(), &info) == 0 ? info.st_mtime : time(nullptr);
+            char stamp[24];
+            std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", localtime(&written));
+            std::string target = dir + stem + "_" + stamp + ext;
+            if (std::filesystem::exists(target, ec))
+                target = dir + stem + "_" + GetBootStamp() + ext;
+
+            ec.clear();
+            std::filesystem::rename(path, target, ec);
+            if (ec)
+            {
+                ec.clear();
+                std::filesystem::copy_file(path, target, std::filesystem::copy_options::overwrite_existing, ec);
+                keepData = bool(ec);
+            }
+        }
+
+        std::vector<std::string> archives;
+        std::string prefix = stem + "_";
+        ec.clear();
+        std::filesystem::directory_iterator iter(dir.empty() ? "." : dir, ec);
+        for (; !ec && iter != std::filesystem::directory_iterator(); iter.increment(ec))
+        {
+            std::string name = iter->path().filename().string();
+            if (name.size() != prefix.size() + 15 + ext.size() || name.compare(0, prefix.size(), prefix) != 0)
+                continue;
+            if (name.compare(name.size() - ext.size(), ext.size(), ext) != 0)
+                continue;
+            std::string middle = name.substr(prefix.size(), 15);
+            if (middle[8] != '_' || std::count_if(middle.begin(), middle.end(), [](unsigned char c) { return std::isdigit(c); }) != 14)
+                continue;
+            archives.push_back(iter->path().string());
+        }
+
+        std::sort(archives.begin(), archives.end());
+        while (archives.size() > logArchiveKeepBoots)
+        {
+            std::filesystem::remove(archives.front(), ec);
+            archives.erase(archives.begin());
+        }
+
+        if (keepData)
+        {
+            openLog(fileName, "a");
+            if (!header.empty())
+                logRaw(fileName, header);
+            return;
+        }
+    }
+
+    openLog(fileName, "w");
+
+    if (!header.empty())
+        logRaw(fileName, header);
+}
+
+std::string PlayerbotAIConfig::LocationColumns(Player* bot, bool withWmo)
+{
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(2);
+    out << bot->GetMapId() << "," << bot->GetInstanceId() << ",";
+    out << bot->GetPositionX() << "," << bot->GetPositionY() << "," << bot->GetPositionZ() << ",";
+    out << bot->GetObjectGuid().GetCounter();
+
+    if (withWmo)
+    {
+        uint32 flags = 0;
+        int32 adtId = 0, rootId = 0, groupId = 0;
+        if (bot->IsInWorld())
+            bot->GetTerrain()->GetAreaInfo(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), flags, adtId, rootId, groupId);
+        out << "," << rootId << "," << groupId;
+    }
+
+    return out.str();
+}
+
 void PlayerbotAIConfig::logEvent(PlayerbotAI* ai, std::string eventName, std::string info1, std::string info2)
 {
     if (hasLog("bot_events.csv"))
@@ -1085,9 +1335,10 @@ void PlayerbotAIConfig::logEvent(PlayerbotAI* ai, std::string eventName, std::st
         out << subLevel << ",";
 
         out << "\"" << info1 << "\",";
-        out << "\"" << info2 << "\"";
+        out << "\"" << info2 << "\",";
+        out << LocationColumns(bot);
 
-        log("bot_events.csv", out.str().c_str());
+        logRaw("bot_events.csv", out.str());
     }
 };
 

@@ -40,12 +40,14 @@ namespace ai
         void RegisterMonitors();
         TestResult ExecuteCommand(const std::string& line, std::string& message);
         void CheckMonitors();
+        void UpdateTransportRide();
         void RunCleanup();
         void SetResult(TestResult result, const std::string& message);
         void ReportResult();
         void TellMaster(const std::string& msg);
         void LogToConsole(const std::string& msg);
         void LogToFile(const std::string& msg);
+        void LogRunRecord(const std::string& kind, const std::string& verdict);
         void DeactivateStrategy();
 
         TestResult GetResult() const { return ctx.result; }

@@ -19,12 +19,27 @@ namespace ai
         return str;
     }
 
-    class MoveStuckTrigger : public Trigger
+    class StuckRearmTrigger : public Trigger
     {
     public:
-        MoveStuckTrigger(PlayerbotAI* ai) : Trigger(ai, "move stuck", 5) {}
+        StuckRearmTrigger(PlayerbotAI* ai, const std::string& name) : Trigger(ai, name, 5) {}
 
         virtual bool IsActive() override
+        {
+            return !ai->IsStuckRearmed(getName()) && IsStuck();
+        }
+
+    protected:
+        virtual bool IsStuck() = 0;
+    };
+
+    class MoveStuckTrigger : public StuckRearmTrigger
+    {
+    public:
+        MoveStuckTrigger(PlayerbotAI* ai) : StuckRearmTrigger(ai, "move stuck") {}
+
+    protected:
+        virtual bool IsStuck() override
         {
             if (ai->HasActivePlayerMaster())
                 return false;
@@ -35,8 +50,12 @@ namespace ai
             if (!ai->AllowActivity(ALL_ACTIVITY))
             {
                 RESET_AI_VALUE(WorldPosition, "current position");
+                RESET_AI_VALUE(uint32, "progress");
                 return false;
             }
+
+            if (AI_VALUE2(uint32, "time since last change", "progress") < 10 * MINUTE)
+                return false;
 
             WorldPosition botPos(bot);
 
@@ -62,12 +81,13 @@ namespace ai
         }
     };
 
-    class MoveLongStuckTrigger : public Trigger
+    class MoveLongStuckTrigger : public StuckRearmTrigger
     {
     public:
-        MoveLongStuckTrigger(PlayerbotAI* ai) : Trigger(ai, "move long stuck", 5) {}
+        MoveLongStuckTrigger(PlayerbotAI* ai) : StuckRearmTrigger(ai, "move long stuck") {}
 
-        virtual bool IsActive() override
+    protected:
+        virtual bool IsStuck() override
         {
             if (ai->HasActivePlayerMaster())
                 return false;
@@ -78,7 +98,7 @@ namespace ai
             if (!ai->AllowActivity(ALL_ACTIVITY))
             {
                 RESET_AI_VALUE(WorldPosition, "current position");
-                RESET_AI_VALUE(uint32, "experience");
+                RESET_AI_VALUE(uint32, "progress");
                 return false;
             }
 
@@ -119,6 +139,9 @@ namespace ai
             }
 #endif
 
+            if (AI_VALUE2(uint32, "time since last change", "progress") < 15 * MINUTE)
+                return false;
+
             uint32 timeSinceLastMove = AI_VALUE2(uint32, "time since last change", "current position");
 
             if (timeSinceLastMove > 10 * MINUTE)
@@ -127,11 +150,6 @@ namespace ai
 
                 return true;
             }
-
-            uint32 timeSinceLastXp = AI_VALUE2(uint32, "time since last change", "experience");
-
-            if (timeSinceLastXp < 15 * MINUTE)
-                return false;
 
             uint32 distanceMoved = AI_VALUE2(uint32, "distance moved since", 15 * MINUTE);
 
@@ -146,11 +164,13 @@ namespace ai
         }
     };
 
-    class CombatStuckTrigger : public Trigger
+    class CombatStuckTrigger : public StuckRearmTrigger
     {
     public:
-        CombatStuckTrigger(PlayerbotAI* ai) : Trigger(ai, "combat stuck", 5) {}
-        virtual bool IsActive() override
+        CombatStuckTrigger(PlayerbotAI* ai) : StuckRearmTrigger(ai, "combat stuck") {}
+
+    protected:
+        virtual bool IsStuck() override
         {
             if (ai->GetState() != BotState::BOT_STATE_COMBAT)
                 return false;
@@ -168,6 +188,9 @@ namespace ai
 
             uint32 timeSinceCombatChange = AI_VALUE2(uint32, "time since last change", "combat::self target");
            
+            if (AI_VALUE(uint32, "combat health age") < 60)
+                return false;
+
             if (timeSinceCombatChange > 5 * MINUTE)
             {
                 ai->TellDebug(ai->GetMaster(), "Stuck: Combat did not change for " + std::to_string(timeSinceCombatChange) + " seconds.", "debug stuck");
@@ -283,12 +306,13 @@ namespace ai
         }
     };
 
-    class CombatLongStuckTrigger : public Trigger
+    class CombatLongStuckTrigger : public StuckRearmTrigger
     {
     public:
-        CombatLongStuckTrigger(PlayerbotAI* ai) : Trigger(ai, "combat long stuck", 5) {}
+        CombatLongStuckTrigger(PlayerbotAI* ai) : StuckRearmTrigger(ai, "combat long stuck") {}
 
-        virtual bool IsActive() override
+    protected:
+        virtual bool IsStuck() override
         {
             if (ai->GetState() != BotState::BOT_STATE_COMBAT)
                 return false;
@@ -305,6 +329,9 @@ namespace ai
             WorldPosition botPos(bot);
 
             uint32 timeSinceCombatChange = AI_VALUE2(uint32, "time since last change", "combat::self target");
+
+            if (AI_VALUE(uint32, "combat health age") < 60)
+                return false;
 
             if (timeSinceCombatChange > 15 * MINUTE)
             {

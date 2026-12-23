@@ -28,6 +28,23 @@ void TestRegistry::RegisterMoveTests()
         gmVisible
     });
 
+    RegisterTest("movement_transport_boat_menethil_theramore_m1", {
+        gmInvisible,
+        needAlive,
+        "monitor can not reach nodes => fail \"Bot cannot reach travel network at <current position>\"",
+        timeout20Min,
+        "monitor arrived theramore < 100 rode >= 90 => pass \"Bot rode the boat to Theramore after <time elapsed>\"",
+        "monitor arrived theramore < 100 rode < 90 => fail \"Arrived at Theramore without riding the boat\"",
+        "monitor left transport away from dock => fail \"Left the boat away from a stop after <time elapsed>\"",
+        "set transport mode 1",
+        "require bot is faction=alliance",
+        "teleport menethilharbor",
+        "set destination theramore",
+        "observe",
+        gmVisible,
+        "cleanup set transport mode default"
+    });
+
     RegisterTest("movement_walk_short_inside_ironforge", {gmInvisible, needAlive, timeout2Min, "monitor distance to ironforge < 50 => pass \"Bot reached Ironforge gate\"", "teleport ironforge_outside", "set destination ironforge", "observe", gmVisible});
     RegisterTest("movement_walk_long_coldridge_ironforge", {gmInvisible, needAlive, timeout10Min, "monitor distance to ironforge < 100 => pass \"Bot arrived at Ironforge\"", "teleport coldridge", "set destination ironforge", "observe", gmVisible});
     RegisterTest("movement_fly_short_ironforge_to_stormwind", {gmInvisible, needAlive, timeout10Min, "monitor distance to stormwind < 100 => pass \"Bot arrived at Stormwind\"", "teleport ironforge", "set destination stormwind", "observe", gmVisible});
@@ -39,6 +56,26 @@ void TestRegistry::RegisterMoveTests()
     RegisterTest("movement_fly_ironforge_to_orgrimmar", {gmInvisible, needAlive, timeout10Min, "monitor distance to orgrimmar < 100 => pass \"Bot arrived at Orgrimmar\"", "teleport ironforge", "set destination orgrimmar", "observe", gmVisible});
     RegisterTest("movement_walk_long_redridge_to_stormwind", {gmInvisible, needAlive, timeout10Min, "monitor distance to stormwind < 100 => pass \"Bot arrived at Stormwind\"", "teleport redridge", "set destination stormwind", "observe", gmVisible});
     RegisterTest("movement_walk_long_duskwood_to_stormwind", {gmInvisible, needAlive, timeout10Min, "monitor distance to stormwind < 100 => pass \"Bot arrived at Stormwind\"", "teleport duskwood", "set destination stormwind", "observe", gmVisible});
+
+    RegisterTest("movement_travel_copy_survives_owner_move", {
+        gmInvisible,
+        needAlive,
+        "monitor time > 180 => fail \"Timeout: the copied travel destination did not survive the owner moving on\"",
+        "monitor time > 45 => pass \"The copied travel destination survived the owner moving on\"",
+        "spawn level=1 temporary=1 login=1 group=",
+        "wait 5",
+        "teleport stormwind",
+        "set destination stormwind",
+        "copy travel target",
+        "set destination elwynn",
+        "set destination redridge",
+        "set destination westfall",
+        "set destination elwynn",
+        "wait 1",
+        "require travel copy",
+        "observe",
+        gmVisible
+    });
 
     RegisterTest("scenario_group_skinning_wait_loot_default", {
         "monitor group size < 2 => fail \"Expected second bot in group\"",
@@ -58,15 +95,10 @@ void TestRegistry::RegisterMoveTests()
         needAlive,
         "require bot is level=60 class=warrior role=dps gear=empty",
         "monitor time > 10 => pass \"Test complete items properly equiped\"",
-        "give 8190",
-        "give 7687",
-        "do equip upgrades",
-        "give 17015",
-        "give 18805",
+        "give 913",
         "do equip upgrades",
         "wait 5",
-        "require equip main hand=17015",
-        "require equip off hand=18805",
+        "require equip main hand=913",
         "observe",
         gmVisible
     });

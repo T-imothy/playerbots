@@ -3,6 +3,7 @@
 
 #include <iomanip>
 #include <regex>
+#include <cmath>
 
 #include "Globals/ObjectMgr.h"
 #include "PlayerbotAI.h"
@@ -14,9 +15,28 @@
 #include "playerbot/ServerFacade.h"
 #include "MotionGenerators/MoveMap.h"
 #include "strategy/values/HazardsValue.h"
+#include "playerbot/RandomPlayerbotMgr.h"
 
 using namespace ai;
 using namespace MaNGOS;
+
+uint32 ai::TransportMode(PlayerbotAI* ai)
+{
+    if (ai)
+    {
+        Player* bot = ai->GetBot();
+
+        if (bot)
+        {
+            uint32 stored = sRandomPlayerbotMgr.GetValue(bot, "transport_mode");
+
+            if (stored)
+                return stored - 1;
+        }
+    }
+
+    return sPlayerbotAIConfig.transportTeleportType;
+}
 
 //TravelNodePath(float distance = 0.1f, float extraCost = 0, TravelNodePathType pathType = TravelNodePathType::walk, uint64 pathObject = 0, bool calculated = false, std::vector<uint8> maxLevelCreature = { 0,0,0 }, float swimDistance = 0)
 std::string TravelNodePath::print()
@@ -556,7 +576,7 @@ bool TravelNode::cropUselessLinks()
                 WorldPosition().printWKT({ *getPosition(),*farNode->getPosition() },out,1);
                 out << std::fixed;
 
-                sPlayerbotAIConfig.log("crop.csv", out.str().c_str());
+                sPlayerbotAIConfig.logRaw("crop.csv", out.str());
             }
         }
         if (farNode->hasLinkTo(this) && farNode->isUselessLink(this))
@@ -573,7 +593,7 @@ bool TravelNode::cropUselessLinks()
                 WorldPosition().printWKT({ *getPosition(),*farNode->getPosition() }, out,1);
                 out << std::fixed;
 
-                sPlayerbotAIConfig.log("crop.csv", out.str().c_str());
+                sPlayerbotAIConfig.logRaw("crop.csv", out.str());
             }
         }
     }
@@ -728,7 +748,7 @@ void TravelNode::print(bool printFailed)
     out << (isImportant() ? 1 : 0) << ",";
     out << mapSize;
 
-    sPlayerbotAIConfig.log("travelNodes.csv", out.str().c_str());
+    sPlayerbotAIConfig.logRaw("travelNodes.csv", out.str());
 
     std::vector<WorldPosition> ppath;
 
@@ -792,29 +812,91 @@ void TravelNode::print(bool printFailed)
             name.erase(remove(name.begin(), name.end(), '\"'), name.end());
             out << name.c_str();
 
-            sPlayerbotAIConfig.log("travelPaths.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("travelPaths.csv", out.str());
         }
     }
+}
+
+bool TravelPath::cutTo(size_t index, bool including)
+{
+    if (index >= fullPath.size())
+        return false;
+
+    size_t cutIndex = including ? index + 1 : index;
+    if (cutIndex > fullPath.size())
+        cutIndex = fullPath.size();
+
+    auto cutIt = fullPath.begin() + cutIndex;
+
+    if (cutIt != fullPath.begin() && cutIt != fullPath.end())
+        if (std::prev(cutIt)->type == PathNodeType::NODE_FLIGHTPATH)
+            MANGOS_ASSERT(cutIt->type != PathNodeType::NODE_FLIGHTPATH || cutIt->entry != std::prev(cutIt)->entry);
+
+    fullPath.erase(fullPath.begin(), cutIt);
+    return true;
 }
 
 bool TravelPath::cutTo(PathNodePoint point, bool including)
 {
     auto it = std::find(fullPath.begin(), fullPath.end(), point);
 
-    if (it != fullPath.end())
+    if (it == fullPath.end())
+        return false;
+
+    return cutTo(it - fullPath.begin(), including);
+}
+
+bool TravelPath::findRideNode(size_t from, size_t& index, bool leadingTransportOnly)
+{
+    for (size_t i = from; i < fullPath.size(); i++)
     {
-        auto cutIt = including ? std::next(it) : it;
+        if (leadingTransportOnly && fullPath[i].type != PathNodeType::NODE_TRANSPORT)
+            return false;
 
-        if (cutIt != fullPath.begin())
-            if (std::prev(cutIt)->type == PathNodeType::NODE_FLIGHTPATH)
-                MANGOS_ASSERT(cutIt->type != PathNodeType::NODE_FLIGHTPATH || cutIt->entry != std::prev(cutIt)->entry);
-                
-
-        fullPath.erase(fullPath.begin(), cutIt);
-        return true;
+        if (fullPath[i].type == PathNodeType::NODE_TRANSPORT && fullPath[i].entry)
+        {
+            index = i;
+            return true;
+        }
     }
-    
+
     return false;
+}
+
+namespace
+{
+    size_t RideLimit(std::vector<PathNodePoint>& path, const WorldPosition& startPos)
+    {
+        size_t board = path.size();
+
+        for (size_t i = 0; i < path.size(); i++)
+        {
+            if (path[i].type == PathNodeType::NODE_TRANSPORT && path[i].entry)
+            {
+                board = i;
+                break;
+            }
+        }
+
+        if (board == path.size())
+            return path.size();
+
+        size_t exit = board;
+
+        while (exit + 1 < path.size() && path[exit + 1].type == PathNodeType::NODE_TRANSPORT)
+            exit++;
+
+        const WorldPosition& boardStop = path[board].point;
+        const WorldPosition& exitStop = path[exit].point;
+
+        if (boardStop.getMapId() != startPos.getMapId())
+            return path.size();
+
+        if (exitStop.getMapId() == startPos.getMapId() && exitStop.distance(startPos) < boardStop.distance(startPos))
+            return path.size();
+
+        return board + 1;
+    }
 }
 
 //Attempts to move ahead of the path.
@@ -828,9 +910,17 @@ void TravelPath::makeShortCut(WorldPosition startPos, float maxDist, Unit* bot)
     float totalDist = fullPath.begin()->point.sqDistance(startPos);
     std::vector<PathNodePoint> newPath;
     WorldPosition firstNode;
+    const size_t rideLimit = RideLimit(fullPath, startPos);
+    size_t index = 0;
 
     for (auto& p : fullPath) //cycle over the full path
     {
+        if (index++ >= rideLimit)
+        {
+            newPath.push_back(p);
+            continue;
+        }
+
         //if (p.point.getMapId() != startPos.getMapId())
         //    continue;
 
@@ -967,15 +1057,17 @@ std::vector<PathNodePoint>::iterator TravelPath::getNextPoint(WorldPosition star
 
     if (!onTransport)
     {
+        auto limitP = fullPath.begin() + RideLimit(fullPath, startPos);
+
         //Get the closest point on the path to start from.
-        for (auto p = startP; p != fullPath.end(); p++)
+        for (auto p = startP; p != limitP; p++)
         {
             if (p->point.getMapId() != startPos.getMapId())
                 continue;
 
             float curDist = p->point.distance(startPos);
 
-            if (!p->isWalkable())
+            if (!p->isWalkable() && !(p == fullPath.begin() && p->type == PathNodeType::NODE_TRANSPORT && curDist < INTERACTION_DISTANCE * 3))
                 continue;
 
             if (curDist <= minDist)
@@ -1018,7 +1110,7 @@ std::vector<PathNodePoint>::iterator TravelPath::getNextPoint(WorldPosition star
     return startP;
 }
 
-bool TravelPath::UpcommingSpecialMovement(WorldPosition startPos, float maxDist, bool onTransport)
+bool TravelPath::UpcommingSpecialMovement(WorldPosition startPos, float maxDist, bool onTransport, PlayerbotAI* ai)
 {
     if (getPath().empty())
         return false;
@@ -1076,30 +1168,47 @@ bool TravelPath::UpcommingSpecialMovement(WorldPosition startPos, float maxDist,
     }
 
     //Walk on / teleport to transport.
-    if (sPlayerbotAIConfig.transportTeleportType < 2 && startP->type == PathNodeType::NODE_TRANSPORT)
+    if (TransportMode(ai) < 2 && startP->type == PathNodeType::NODE_TRANSPORT)
     {
-        uint32 entry = nextP->entry;
+        const size_t startIndex = startP - fullPath.begin();
+        const size_t prevIndex = prevP - fullPath.begin();
+
+        uint32 entry = startP->entry;
+        if (!entry) //Started on a dock connector: the ride is the first node with a real entry.
+        {
+            size_t rideIndex = 0;
+            if (findRideNode(startIndex, rideIndex, true))
+                entry = fullPath[rideIndex].entry;
+        }
 
         if (!onTransport) 
         {
-            cutTo(*prevP, false); //Previous point = dock, startP = where transport will stop.
+            cutTo(prevIndex, false); //Previous point = dock, startP = where transport will stop.
             return true;
         }
 
-        for (auto p = startP; p != fullPath.end(); p++) //Move along the transport path to the end of the boat ride.
+        size_t lastRideIndex = startIndex;
+
+        for (size_t i = startIndex; i < fullPath.size(); i++) //Move along the transport path to the end of the boat ride.
         {
-            if (p->type != PathNodeType::NODE_TRANSPORT || (p->entry && p->entry != entry))
+            if (i != startIndex && fullPath[i].type == PathNodeType::NODE_TRANSPORT && !fullPath[i].entry)
             {
-                cutTo(*p, false); //PrevP = where transport will stop, startP = dock where we want to walk to.
+                // makeDockNode's connector starts at the boat stop and ends on shore.
+                cutTo(i, false);
+                return true;
+            }
+            if (fullPath[i].type != PathNodeType::NODE_TRANSPORT || (fullPath[i].entry && fullPath[i].entry != entry))
+            {
+                cutTo(lastRideIndex, false); //Keep the last transport stop followed by the destination dock.
                 return true;
             }
 
-            prevP = p;
+            lastRideIndex = i; //Last node of the ride seen so far; the cut above keeps it.
         }
     }
         
     //Teleport to end of transport.
-    if (sPlayerbotAIConfig.transportTeleportType == 2 && nextP->type == PathNodeType::NODE_TRANSPORT)
+    if (TransportMode(ai) == 2 && nextP->type == PathNodeType::NODE_TRANSPORT)
     {
         if (prevP->point.sqDistance2d(startPos) > INTERACTION_DISTANCE * INTERACTION_DISTANCE) //Can we teleport or do we need to walk first?
             return false; //Walk to startP (last non transport point)
@@ -1221,6 +1330,9 @@ std::ostringstream TravelPath::print()
 
 float TravelNodeRoute::getTotalDistance()
 {
+    if (nodes.size() < 2)
+        return 0.0f;
+
     float totalLength = 0;
     for (uint32 i = 0; i < nodes.size() - 2; i++)
     {
@@ -1228,6 +1340,30 @@ float TravelNodeRoute::getTotalDistance()
     }
 
     return totalLength;
+}
+
+float TravelNodeRoute::getTotalCost(Unit* unit, uint32 cGold)
+{
+    if (nodes.size() < 2)
+        return 0.0f;
+
+    float totalCost = 0.0f;
+
+    for (size_t i = 0; i + 1 < nodes.size(); i++)
+    {
+        if (!nodes[i]->hasPathTo(nodes[i + 1]))
+            return -1.0f;
+
+        float linkCost = nodes[i]->getPathTo(nodes[i + 1])->getCost(unit, cGold);
+
+        if (linkCost < 0.0f)
+            return -1.0f;
+
+        cGold -= nodes[i]->getPathTo(nodes[i + 1])->getPrice();
+        totalCost += linkCost;
+    }
+
+    return totalCost;
 }
 
 TravelPath TravelNodeRoute::buildPath(std::vector<WorldPosition> pathToStart, std::vector<WorldPosition> pathToEnd, Unit* bot)
@@ -1460,7 +1596,11 @@ void TravelNodeMap::fullLinkNode(TravelNode* startNode, Unit* bot)
 std::vector<TravelNode*> TravelNodeMap::getNodes(WorldPosition pos, float range, uint32 transportEntry)
 {
     std::vector<TravelNode*> retVec;
-    for (auto& node : m_map_nodes[pos.getMapId()])
+    auto mapNodes = m_map_nodes.find(pos.getMapId());
+    if (mapNodes == m_map_nodes.end())
+        return retVec;
+
+    for (auto& node : mapNodes->second)
     {
         if (range >= 0 && node->getDistance(pos) > range)
             continue;
@@ -1898,10 +2038,13 @@ TravelPath TravelNodeMap::getFullPath(WorldPosition startPos, WorldPosition endP
     if (endPos.isPathTo(beginPath,sPlayerbotAIConfig.spellDistance)) //If we can get within spell distance a longer route won't help.
         return TravelPath(beginPath);
 
+    std::vector<WorldPosition> walkPath = beginPath;
+
     //[[Node pathfinding system]]
                 //We try to find nodes near the bot and near the end position that have a route between them.
                 //Then bot has to move towards/along the route.
-    sTravelNodeMap.m_nMapMtx.lock_shared();
+    // Failed routes and exceptions must release the map lock too.
+    std::shared_lock<std::shared_timed_mutex> routeLock(sTravelNodeMap.m_nMapMtx);
 
     //Find the route of nodes starting at a node closest to the start position and ending at a node closest to the endposition.
     //Also returns longPath: The path from the start position to the first node in the route.
@@ -1913,11 +2056,56 @@ TravelPath TravelNodeMap::getFullPath(WorldPosition startPos, WorldPosition endP
         return movePath;
     }
 
+    if (startPos.getMapId() == endPos.getMapId() && walkPath.size() > 1 && !(unit && unit->GetTransport()) && endPos.isPathTo(walkPath, 40.0f))
+    {
+        std::vector<TravelNode*> routeNodes = route.getNodes();
+        bool hasRide = false, dangerousWalk = false;
+        Player* bot = dynamic_cast<Player*>(unit);
+        uint32 botLevel = bot ? bot->GetLevel() : 0;
+
+        for (size_t i = 0; i + 1 < routeNodes.size(); i++)
+        {
+            if (!routeNodes[i]->hasPathTo(routeNodes[i + 1]))
+                continue;
+
+            TravelNodePath* link = routeNodes[i]->getPathTo(routeNodes[i + 1]);
+
+            if (link->getPathType() != TravelNodePathType::walk)
+                hasRide = true;
+            else
+                for (auto& maxLevel : link->getMaxLevelCreature())
+                    if (botLevel && maxLevel > botLevel + 10)
+                        dangerousWalk = true;
+        }
+
+        float runSpeed = unit ? unit->GetSpeed(MOVE_RUN) : 8.0f;
+        uint32 cGold = bot ? (bot->isTaxiCheater() ? 10000000 : bot->GetMoney()) : 0;
+
+        float routeCost = (hasRide && !dangerousWalk && runSpeed > 0.0f) ? route.getTotalCost(unit, cGold) : -1.0f;
+
+        if (routeCost >= 0.0f)
+        {
+            float walkCost = startPos.getPathLength(walkPath) / runSpeed;
+
+            routeCost += startPos.getPathLength(beginPath) / runSpeed;
+            routeCost += startPos.getPathLength(endPath) / runSpeed;
+
+            bool swimming = false;
+
+            for (size_t i = 0; i < walkPath.size() && !swimming; i += 8)
+                swimming = walkPath[i].isInWater();
+
+            if (!swimming && walkCost <= routeCost)
+            {
+                route.cleanTempNodes();
+                return TravelPath(walkPath);
+            }
+        }
+    }
+
     movePath = route.buildPath(beginPath, endPath);
 
     route.cleanTempNodes();
-
-    sTravelNodeMap.m_nMapMtx.unlock_shared();
 
     return movePath;
 }
@@ -2050,6 +2238,8 @@ void TravelNodeMap::manageNodes(Unit* bot, bool mapFull)
             }
 
         }
+
+        calculateCoverage();
 
         if (rePrint && (mapFull || !urand(0, 20)))
             printMap();
@@ -2383,6 +2573,38 @@ void TravelNodeMap::makeDockNode(TravelNode* node, WorldPosition pos, std::strin
     }
 }
 
+static const float TaxiFlightSpeed = 4.5f * 8.0f;
+
+static float PathLengthSameMap(const std::vector<WorldPosition>& path)
+{
+    float length = 0.0f;
+    WorldPosition lastPoint;
+
+    for (auto& point : path)
+    {
+        if (lastPoint && point.getMapId() == lastPoint.getMapId())
+            length += point.distance(lastPoint);
+
+        lastPoint = point;
+    }
+
+    return length;
+}
+
+static float TransportRideTime(float distance, float speed, float accel)
+{
+    if (distance <= 0.0f || speed <= 0.0f)
+        return 0.0f;
+
+    if (accel <= 0.0f)
+        return distance / speed;
+
+    if (distance < speed * speed / accel)
+        return 2.0f * std::sqrt(distance / accel);
+
+    return distance / speed + speed / accel;
+}
+
 void TravelNodeMap::generateTransportNodes()
 {
     for (uint32 entry = 1; entry <= sGOStorage.GetMaxEntry(); ++entry)
@@ -2398,6 +2620,9 @@ void TravelNodeMap::generateTransportNodes()
 
             uint32 pathId = data->moTransport.taxiPathId;
             float moveSpeed = data->moTransport.moveSpeed;
+
+            if (moveSpeed <= 0.0f)
+                moveSpeed = 30.0f;
             if (pathId >= sTaxiPathNodesByPath.size())
                 continue;
 
@@ -2463,6 +2688,7 @@ void TravelNodeMap::generateTransportNodes()
                                     float totalTime = (p.second->TimeSeg - timeStart) / 1000.0f;
 
                                     TravelNodePath travelPath(0.1f, totalTime, (uint8)TravelNodePathType::transport, entry, true);
+                                    travelPath.setPath({ *prevNode->getPosition(), *node->getPosition() });
                                     prevNode->setPathTo(node, travelPath);
                                     ppath.clear();
                                     ppath.push_back(pos);
@@ -2512,7 +2738,7 @@ void TravelNodeMap::generateTransportNodes()
                                         float totalTime = (p.second->TimeSeg - timeStart) / 1000.0f;
 
                                         TravelNodePath travelPath(0.1f, totalTime, (uint8)TravelNodePathType::transport, entry, true);
-                                        travelPath.setPath(ppath);
+                                        travelPath.setPath({ *prevNode->getPosition(), *node->getPosition() });
                                         prevNode->setPathTo(node, travelPath);
                                         ppath.clear();
                                         ppath.push_back(pos);
@@ -2561,8 +2787,9 @@ void TravelNodeMap::generateTransportNodes()
                         }
                         else
                         {
-                            TravelNodePath travelPath(0.1f, 0.0, (uint8)TravelNodePathType::transport, entry, true);
-                            travelPath.setPathAndCost(ppath, moveSpeed);
+                            float rideDistance = PathLengthSameMap(ppath);
+                            TravelNodePath travelPath(rideDistance, TransportRideTime(rideDistance, moveSpeed, data->moTransport.accelRate), (uint8)TravelNodePathType::transport, entry, true);
+                            travelPath.setPath(ppath);
                             prevNode->setPathTo(node, travelPath);
                             ppath.clear();
                             ppath.push_back(pos);
@@ -2591,8 +2818,9 @@ void TravelNodeMap::generateTransportNodes()
                             TravelNode* node = sTravelNodeMap.getNode(pos, NULL, 5.0f);
 
                             if (node != prevNode) {
-                                TravelNodePath travelPath(0.1f, 0.0, (uint8)TravelNodePathType::transport, entry, true);
-                                travelPath.setPathAndCost(ppath, moveSpeed);
+                                float rideDistance = PathLengthSameMap(ppath);
+                                TravelNodePath travelPath(rideDistance, TransportRideTime(rideDistance, moveSpeed, data->moTransport.accelRate), (uint8)TravelNodePathType::transport, entry, true);
+                                travelPath.setPath(ppath);
 
                                 prevNode->setPathTo(node, travelPath);
                             }
@@ -3007,9 +3235,9 @@ void TravelNodeMap::generateTaxiPaths()
         if (endNode->fDist(ppath.back()) > 0.1f)
             ppath.push_back(*endNode->getPosition());
 
-        float totalTime = startPos.getPathLength(ppath) / (450 * 8.0f);
+        float totalTime = startPos.getPathLength(ppath) / TaxiFlightSpeed;
 
-        TravelNodePath travelPath(0.1f, totalTime, (uint8)TravelNodePathType::flightPath, i, true);
+        TravelNodePath travelPath(PathLengthSameMap(ppath), totalTime, (uint8)TravelNodePathType::flightPath, i, true);
         travelPath.setPath(ppath);
 
         startNode->setPathTo(endNode, travelPath);
@@ -3197,7 +3425,12 @@ void TravelNodeMap::generateAll()
     }
 
     sLog.outString("-Calculating coverage"); //This prevents crashes when bots from multiple maps try to calculate this on the fly.
-    for (auto& node : getNodes())
+    calculateCoverage();
+}
+
+void TravelNodeMap::calculateCoverage()
+{
+    for (auto& node : m_nodes)
         node->hasRouteTo(node);
 }
 
@@ -3247,7 +3480,7 @@ void TravelNodeMap::printNodeStore()
     sPlayerbotAIConfig.log(nodeStore, "    public:");
     sPlayerbotAIConfig.log(nodeStore, "    static void loadNodes()");
     sPlayerbotAIConfig.log(nodeStore, "    {");
-    sPlayerbotAIConfig.log(nodeStore, "        TravelNode** nodes = new TravelNode*[%d];", anodes.size());
+    sPlayerbotAIConfig.log(nodeStore, "        TravelNode** nodes = new TravelNode*[%d];", (uint32)anodes.size());
 
     for (uint32 i = 0; i < anodes.size(); i++)
     {
@@ -3274,7 +3507,7 @@ void TravelNodeMap::printNodeStore()
 
                 out << ");";
                 */
-        sPlayerbotAIConfig.log(nodeStore, out.str().c_str());
+        sPlayerbotAIConfig.logRaw(nodeStore, out.str());
 
         saveNodes.insert(std::make_pair(node, i));
     }
@@ -3294,7 +3527,7 @@ void TravelNodeMap::printNodeStore()
 
             //out << std::fixed << std::setprecision(1) << "        nodes[" << i << "]->setPathTo(nodes[" << saveNodes.find(Link.first)->second << "],TravelNodePath(";
             //out << Link.second->print() << "), true);";
-            sPlayerbotAIConfig.log(nodeStore, out.str().c_str());
+            sPlayerbotAIConfig.logRaw(nodeStore, out.str());
         }
     }
 
@@ -3576,6 +3809,78 @@ void TravelNodeMap::loadNodeStore()
                 path.setPath(newPath);
             }
         }
+
+        uint32 repaired = 0, keptAsStored = 0;
+        std::ostringstream keptDetail;
+
+        for (auto& node : getNodes())
+        {
+            for (auto& [endNode, path] : *node->getPaths())
+            {
+                if (path.getPath().size() < 2)
+                    continue;
+
+                TravelNodePathType pathType = path.getPathType();
+
+                if (pathType != TravelNodePathType::transport && pathType != TravelNodePathType::flightPath)
+                    continue;
+
+                float length = PathLengthSameMap(path.getPath());
+
+                if (!std::isfinite(length) || length <= 0.0f || length > 100000.0f)
+                {
+                    keptAsStored++;
+                    continue;
+                }
+
+                if (pathType == TravelNodePathType::flightPath)
+                {
+                    if (!sTaxiPathStore.LookupEntry((uint32)path.getPathObject()))
+                    {
+                        keptAsStored++;
+                        continue;
+                    }
+
+                    float flightCost = length / TaxiFlightSpeed;
+
+                    if (std::fabs(path.getDistance() - length) < 0.5f && std::fabs(path.getExtraCost() - flightCost) < 0.5f)
+                        continue;
+
+                    path.setDistance(length);
+                    path.setExtraCost(flightCost);
+                    repaired++;
+                    continue;
+                }
+
+                bool unmeasured = path.getDistance() <= 0.2f && path.getExtraCost() <= 0.05f;
+                bool broken = !std::isfinite(path.getExtraCost()) || path.getExtraCost() > 86400.0f;
+
+                if (!unmeasured && !broken)
+                    continue;
+
+                GameObjectInfo const* goInfo = sGOStorage.LookupEntry<GameObjectInfo>((uint32)path.getPathObject());
+
+                if (!goInfo || goInfo->moTransport.moveSpeed == 0)
+                {
+                    keptDetail << "   " << node->getName() << " -> " << endNode->getName() << " type=" << (uint32)pathType << " object=" << path.getPathObject() << " distance=" << path.getDistance() << " cost=" << path.getExtraCost() << " points=" << path.getPath().size() << "\n";
+                    keptAsStored++;
+                    continue;
+                }
+
+                path.setDistance(length);
+                path.setExtraCost(TransportRideTime(length, goInfo->moTransport.moveSpeed, goInfo->moTransport.accelRate));
+                repaired++;
+            }
+        }
+
+        if (keptAsStored)
+            sLog.outString(">> %u travel links left as stored (no transport speed):%s", keptAsStored, keptDetail.str().c_str());
+
+        if (repaired)
+        {
+            hasToSave = true;
+            sLog.outString(">> Repaired %u travel link costs.", repaired);
+        }
     }
 }
 
@@ -3652,7 +3957,7 @@ void TravelNodeMap::calcMapOffset()
         WorldPosition().printWKT(link, out, 1);                                                                                                                                                                                 \
         WorldPosition().printWKT(path, out, 1);                                                                                                                                                                                 \
         out << "type=0 points=" << route.size() << " reach=" << std::fixed << std::setprecision(1) << targetDist << " target=" << targetDist << " remain=" << endPos.distance(path.back()) << "," << path.back();               \
-        sPlayerbotAIConfig.log("deadzone.csv", out.str().c_str());                                                                                                                                                              \
+        sPlayerbotAIConfig.logRaw("deadzone.csv", out.str());                                                                                                                                                                   \
     }
 
 TravelNodeMap::PathFindResult TravelNodeMap::testPathToLoop(const WorldPosition& startPos, const WorldPosition& endPos, const Unit* bot, uint64 uid, std::vector<WorldPosition> route, std::string type) const

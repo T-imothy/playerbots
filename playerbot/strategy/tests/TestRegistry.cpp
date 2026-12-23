@@ -375,7 +375,7 @@ void TestRegistry::GenerateTransportTestsImpl(int maxTests)
 
     if (!dockIdList.str().empty())
     {
-        result = WorldDatabase.PQuery((std::string(
+        result = WorldDatabase.PQuery("%s", (std::string(
             "SELECT l.node_id, l.distance, l.to_node_id, p.nr, p.map_id, p.x, p.y, p.z "
             "FROM ai_playerbot_travelnode_link l JOIN ai_playerbot_travelnode_path p "
             "ON p.node_id=l.node_id AND p.to_node_id=l.to_node_id "
@@ -645,8 +645,15 @@ void TestRegistry::GenerateTransportTestsImpl(int maxTests)
             while (HasTest(testName))
                 testName = "movement_transport_" + transportName + "_" + startName + "_" + endName + "_" + std::to_string(dedupe++);
 
+            float arrivalSpan = startDockPos.distance(endDockPos);
+
+            if (startDockPos.getMapId() == endDockPos.getMapId())
+                arrivalSpan = sqrt(startDockPos.sqDistance2d(endDockPos));
+
+            const uint32 arrivalRadius = (uint32)std::min(100.0f, std::max(8.0f, arrivalSpan * 0.4f));
+
             std::ostringstream reachCheck;
-            reachCheck << "monitor distance to " << endName << " < 100 => pass \"Bot arrived at " << endName << " after <time elapsed>\"";
+            reachCheck << "monitor distance to " << endName << " < " << arrivalRadius << " => pass \"Bot arrived at " << endName << " after <time elapsed>\"";
 
             std::ostringstream timeout;
             timeout << "monitor time > " << timeoutSecs << " => fail \"Timeout: bot did not reach the other side after <time elapsed> (traveled <distance traveled> / wanted <distance wanted>)\"";
@@ -674,6 +681,40 @@ void TestRegistry::GenerateTransportTestsImpl(int maxTests)
             script.push_back(gmVisible);
 
             RegisterTest(testName, script);
+
+            float minRideSecs = rideSecs * 0.6f;
+            if (minRideSecs < 3.0f)
+                minRideSecs = 3.0f;
+
+            std::ostringstream m1Rode;
+            m1Rode << "monitor arrived " << endName << " < " << arrivalRadius << " rode >= " << (uint32)minRideSecs
+                   << " => pass \"Bot rode to " << endName << " after <time elapsed>\"";
+
+            std::ostringstream m1NoRide;
+            m1NoRide << "monitor arrived " << endName << " < " << arrivalRadius << " rode < " << (uint32)minRideSecs
+                     << " => fail \"Arrived at " << endName << " without riding for " << (uint32)minRideSecs << "s\"";
+
+            std::vector<std::string> m1Script = {
+                gmInvisible,
+                needAlive,
+                needCanReachNode,
+                timeout.str(),
+                m1Rode.str(),
+                m1NoRide.str(),
+                "monitor left transport away from dock => fail \"Left the transport away from a stop after <time elapsed>\"",
+                "set transport mode 1"
+            };
+
+            if (!factionReq.empty())
+                m1Script.push_back(factionReq);
+
+            m1Script.push_back("teleport " + startName);
+            m1Script.push_back("set destination " + endName);
+            m1Script.push_back("observe");
+            m1Script.push_back(gmVisible);
+            m1Script.push_back("cleanup set transport mode default");
+
+            RegisterTest(testName + "_m1", m1Script);
 
             if (skippedLog < 300)
             {
@@ -856,6 +897,8 @@ void TestRegistry::EnsureTestsRegistered()
     RegisterLabMicroTests();
     RegisterLabStayGuardTests();
     RegisterLabLootTests();
+    RegisterTankTargetTests();
+    RegisterGeddonTests();
 
     sTestsRegistered = true;
     sTestsRegistering = false;
