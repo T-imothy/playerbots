@@ -3,8 +3,14 @@
 #include "QuestValues.h"
 #include "SharedValueContext.h"
 #include "ItemUsageValue.h"
+#include "NearestGameObjects.h"
 #include "playerbot/TravelMgr.h"
 #include "playerbot/strategy/deathknight/DKActions.h"
+#include "playerbot/ServerFacade.h"
+#include "Server/SQLStorages.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
+#include "Grids/CellImpl.h"
 
 using namespace ai;
 
@@ -371,6 +377,490 @@ std::list<GuidPosition> ActiveQuestObjectivesValue::Calculate()
 	return retQuestObjectives;
 }
 
+bool NeedQuestObjectiveValue::IsNeeded(PlayerbotAI* ai, uint32 questId, uint32 objective, int32 entry)
+{
+	if (objective >= QUEST_OBJECTIVES_COUNT)
+		return false;
+
+	Quest const* quest = sObjectMgr.GetQuestTemplate(questId);
+
+	if (!quest || !quest->IsActive() || !ai->GetBot()->IsActiveQuest(questId))
+		return false;
+
+	QuestStatusData& questStatus = ai->GetBot()->getQuestStatusMap().at(questId);
+
+	if (questStatus.m_status != QUEST_STATUS_INCOMPLETE)
+		return false;
+
+	int32 reqEntry = quest->ReqCreatureOrGOId[objective];
+	uint32 reqCount = quest->ReqCreatureOrGOCount[objective];
+
+	if (reqEntry != 0 && entry == reqEntry && reqCount != 0 && questStatus.m_creatureOrGOcount[objective] < reqCount)
+		return true;
+
+	uint32 itemReq = quest->ReqItemCount[objective];
+	uint32 itemHas = questStatus.m_itemcount[objective];
+
+	if (itemReq && itemHas < itemReq)
+	{
+		std::list<int32> drops = GAI_VALUE2(std::list<int32>, "item drop list", quest->ReqItemId[objective]);
+		if (std::find(drops.begin(), drops.end(), entry) != drops.end())
+			return true;
+	}
+
+	return false;
+}
+
+bool CanUseItemOn::IsQuestItemForEntry(PlayerbotAI* ai, uint32 itemId, int32 entry)
+{
+	QuestStatusMap& questStatusMap = ai->GetBot()->getQuestStatusMap();
+
+	for (auto& [questId, questStatusData] : questStatusMap)
+	{
+		Quest const* quest = sObjectMgr.GetQuestTemplate(questId);
+
+		if (!quest || !quest->IsActive() || questStatusData.m_status != QUEST_STATUS_INCOMPLETE)
+			continue;
+
+		if (quest->GetSrcItemId() != itemId)
+			continue;
+
+		for (uint32 objective = 0; objective < QUEST_OBJECTIVES_COUNT; objective++)
+			if (NeedQuestObjectiveValue::IsNeeded(ai, questId, objective, entry))
+				return true;
+	}
+
+	return false;
+}
+
+std::list<Item*> CanUseItemOn::GetQuestSourceItems(PlayerbotAI* ai)
+{
+	std::list<Item*> sourceItems;
+	std::set<uint32> itemIds;
+
+	for (auto& [questId, questStatusData] : ai->GetBot()->getQuestStatusMap())
+	{
+		if (questStatusData.m_status != QUEST_STATUS_INCOMPLETE)
+			continue;
+
+		Quest const* quest = sObjectMgr.GetQuestTemplate(questId);
+
+		if (!quest || !quest->IsActive() || !quest->GetSrcItemId())
+			continue;
+
+		if (!itemIds.insert(quest->GetSrcItemId()).second)
+			continue;
+
+		Item* item = ai->GetBot()->GetItemByEntry(quest->GetSrcItemId());
+
+		if (item && ai->GetBot()->CanUseItem(item->GetProto()) == EQUIP_ERR_OK)
+			sourceItems.push_back(item);
+	}
+
+	return sourceItems;
+}
+
+bool CanUseItemOn::HasQuestItemForEntry(PlayerbotAI* ai, int32 entry)
+{
+	std::list<Item*> questItems = GetQuestSourceItems(ai);
+
+	for (Item* item : questItems)
+	{
+		if (!item)
+			continue;
+
+		if (IsQuestItemForEntry(ai, item->GetProto()->ItemId, entry))
+			return true;
+	}
+
+	return false;
+}
+
+float CanUseItemOn::GetScriptTargetRadius(SpellEntry const* spellInfo, Map* map)
+{
+	float radius = spellInfo->EffectRadiusIndex[EFFECT_INDEX_0]
+		? GetSpellRadius(sSpellRadiusStore.LookupEntry(spellInfo->EffectRadiusIndex[EFFECT_INDEX_0]))
+		: GetSpellMaxRange(sSpellRangeStore.LookupEntry(spellInfo->rangeIndex));
+
+	if (radius == 50000.f)
+		radius = 200.f;
+	else if (radius == 0.f)
+		radius = map->IsDungeon() ? DEFAULT_VISIBILITY_INSTANCE : DEFAULT_VISIBILITY_DISTANCE;
+
+	return radius;
+}
+
+namespace
+{
+	bool HasSpellFocusNearby(Player* bot, SpellEntry const* spellInfo)
+	{
+		if (!spellInfo->RequiresSpellFocus)
+			return true;
+
+		GameObject* focus = nullptr;
+		MaNGOS::GameObjectFocusCheck focusCheck(bot, spellInfo->RequiresSpellFocus);
+		MaNGOS::GameObjectSearcher<MaNGOS::GameObjectFocusCheck> focusSearcher(focus, focusCheck);
+		Cell::VisitGridObjects(bot, focusSearcher, bot->GetMap()->GetVisibilityDistance());
+
+		return focus != nullptr;
+	}
+
+	std::vector<int32> PendingObjectiveEntries(PlayerbotAI* ai, uint32 itemId)
+	{
+		std::vector<int32> entries;
+
+		for (auto& [questId, questStatusData] : ai->GetBot()->getQuestStatusMap())
+		{
+			Quest const* quest = sObjectMgr.GetQuestTemplate(questId);
+
+			if (!quest || !quest->IsActive() || questStatusData.m_status != QUEST_STATUS_INCOMPLETE)
+				continue;
+
+			if (quest->GetSrcItemId() != itemId)
+				continue;
+
+			for (uint32 objective = 0; objective < QUEST_OBJECTIVES_COUNT; objective++)
+			{
+				int32 entry = quest->ReqCreatureOrGOId[objective];
+
+				if (!entry || !quest->ReqCreatureOrGOCount[objective])
+					continue;
+
+				if (questStatusData.m_creatureOrGOcount[objective] >= quest->ReqCreatureOrGOCount[objective])
+					continue;
+
+				entries.push_back(entry);
+			}
+		}
+
+		return entries;
+	}
+
+	std::vector<int32> ScriptTargetEntries(PlayerbotAI* ai, uint32 itemId, uint32 spellId, uint32 wantedType)
+	{
+		std::vector<int32> entries;
+
+		SQLMultiStorage::SQLMSIteratorBounds<SpellTargetEntry> bounds = sSpellScriptTargetStorage.getBounds<SpellTargetEntry>(spellId);
+
+		for (SQLMultiStorage::SQLMultiSIterator<SpellTargetEntry> scriptTarget = bounds.first; scriptTarget != bounds.second; ++scriptTarget)
+		{
+			if (scriptTarget->type != wantedType || scriptTarget->CanNotHitWithSpellEffect(EFFECT_INDEX_0))
+				continue;
+
+			int32 entry = (int32)scriptTarget->targetEntry;
+
+			if (wantedType == SPELL_TARGET_TYPE_GAMEOBJECT)
+				entry = -entry;
+
+			if (CanUseItemOn::IsQuestItemForEntry(ai, itemId, entry))
+				entries.push_back(entry);
+		}
+
+		return entries;
+	}
+
+	bool IsHereUseTarget(uint32 target)
+	{
+		switch (target)
+		{
+		case TARGET_NONE:
+		case TARGET_UNIT_CASTER:
+		case TARGET_LOCATION_CASTER_HOME_BIND:
+		case TARGET_LOCATION_DATABASE:
+		case TARGET_LOCATION_CASTER_DEST:
+		case TARGET_LOCATION_CASTER_SRC:
+		case TARGET_LOCATION_UNIT_MINION_POSITION:
+		case TARGET_LOCATION_SCRIPT_NEAR_CASTER:
+		case TARGET_LOCATION_CASTER_FRONT:
+		case TARGET_LOCATION_CASTER_BACK:
+		case TARGET_LOCATION_CASTER_LEFT:
+		case TARGET_LOCATION_CASTER_RIGHT:
+		case TARGET_LOCATION_CASTER_FRONT_RIGHT:
+		case TARGET_LOCATION_CASTER_BACK_RIGHT:
+		case TARGET_LOCATION_CASTER_BACK_LEFT:
+		case TARGET_LOCATION_CASTER_FRONT_LEFT:
+		case TARGET_LOCATION_CASTER_FRONT_LEAP:
+#ifndef MANGOSBOT_ZERO
+		case TARGET_LOCATION_CASTER_RANDOM_SIDE:
+		case TARGET_LOCATION_CASTER_RANDOM_CIRCUMFERENCE:
+		case TARGET_LOCATION_RANDOM_SIDE:
+		case TARGET_LOCATION_CURRENT_REFERENCE:
+		case TARGET_LOCATION_RANDOM_CIRCUMFERENCE:
+#endif
+		case TARGET_LOCATION_UNIT_POSITION:
+		case TARGET_LOCATION_CASTER_TARGET_POSITION:
+			return true;
+		}
+
+		return false;
+	}
+
+	class NeededEntryUnits
+	{
+	public:
+		NeededEntryUnits(WorldObject const* obj, float range, std::set<uint32> const& entries) :
+			i_obj(obj), i_range(range), i_entries(entries) {}
+
+		WorldObject const& GetFocusObject() const { return *i_obj; }
+
+		bool operator()(Unit* unit) const
+		{
+			return unit && unit->IsAlive() && unit->IsInWorld() && i_entries.count(unit->GetEntry()) &&
+				i_obj->IsWithinDistInMap(unit, i_range);
+		}
+
+	private:
+		WorldObject const* i_obj;
+		float i_range;
+		std::set<uint32> const& i_entries;
+	};
+
+	class NeededEntryObjects
+	{
+	public:
+		NeededEntryObjects(WorldObject const* obj, float range, std::set<uint32> const& entries) :
+			i_obj(obj), i_range(range), i_entries(entries) {}
+
+		WorldObject const& GetFocusObject() const { return *i_obj; }
+
+		bool operator()(GameObject* object) const
+		{
+			return object && object->IsSpawned() && i_entries.count(object->GetEntry()) &&
+				i_obj->IsWithinDistInMap(object, i_range);
+		}
+
+	private:
+		WorldObject const* i_obj;
+		float i_range;
+		std::set<uint32> const& i_entries;
+	};
+
+	Unit* NearestNeededUnit(Player* bot, std::vector<int32> const& entries, float radius,
+		std::map<ObjectGuid, time_t> const& usedTargets, time_t now)
+	{
+		std::set<uint32> wanted;
+
+		for (int32 entry : entries)
+			if (entry > 0)
+				wanted.insert((uint32)entry);
+
+		if (wanted.empty())
+			return nullptr;
+
+		std::list<Unit*> units;
+		NeededEntryUnits unitCheck(bot, radius, wanted);
+		MaNGOS::UnitListSearcher<NeededEntryUnits> unitSearcher(units, unitCheck);
+		Cell::VisitAllObjects(bot, unitSearcher, radius);
+
+		Unit* best = nullptr;
+		float bestDistance = radius;
+
+		for (Unit* unit : units)
+		{
+			auto used = usedTargets.find(unit->GetObjectGuid());
+
+			if (used != usedTargets.end() && used->second > now)
+				continue;
+
+			float distance = bot->GetDistance(unit);
+
+			if (distance <= bestDistance)
+			{
+				best = unit;
+				bestDistance = distance;
+			}
+		}
+
+		return best;
+	}
+
+	GameObject* NearestNeededGameObject(Player* bot, std::vector<int32> const& entries, float radius)
+	{
+		std::set<uint32> wanted;
+
+		for (int32 entry : entries)
+			if (entry < 0)
+				wanted.insert((uint32)(-entry));
+
+		if (wanted.empty())
+			return nullptr;
+
+		std::list<GameObject*> objects;
+		NeededEntryObjects objectCheck(bot, radius, wanted);
+		MaNGOS::GameObjectListSearcher<NeededEntryObjects> objectSearcher(objects, objectCheck);
+		Cell::VisitAllObjects(bot, objectSearcher, radius);
+
+		GameObject* best = nullptr;
+		float bestDistance = radius;
+
+		for (GameObject* object : objects)
+		{
+			float distance = bot->GetDistance(object);
+
+			if (distance <= bestDistance)
+			{
+				best = object;
+				bestDistance = distance;
+			}
+		}
+
+		return best;
+	}
+}
+
+CanUseItemOn::ItemUse CanUseItemOn::GetQuestItemUse(PlayerbotAI* ai)
+{
+	ItemUse result;
+
+	Player* bot = ai->GetBot();
+
+	if (!bot->IsInWorld() || bot->IsBeingTeleported() || bot->IsInCombat())
+		return result;
+
+	std::list<Item*> questItems = GetQuestSourceItems(ai);
+
+	if (questItems.empty())
+		return result;
+
+	std::map<ObjectGuid, time_t> usedTargets = ai->GetAiObjectContext()->GetValue<std::map<ObjectGuid, time_t>>("quest item used targets")->Get();
+	time_t now = time(nullptr);
+
+	for (Item* item : questItems)
+	{
+		if (!item)
+			continue;
+
+		ItemPrototype const* proto = item->GetProto();
+		uint32 spellId = proto->Spells[0].SpellId;
+
+		if (!spellId)
+			continue;
+
+#ifdef MANGOSBOT_ZERO
+		if (proto->Spells[0].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE && proto->Spells[0].SpellTrigger != ITEM_SPELLTRIGGER_ON_NO_DELAY_USE)
+#else
+		if (proto->Spells[0].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+#endif
+			continue;
+
+		SpellEntry const* spellInfo = sServerFacade.LookupSpellInfo(spellId);
+
+		if (!spellInfo)
+			continue;
+
+		if (!sServerFacade.IsSpellReady(bot, spellId) || !sServerFacade.IsSpellReady(bot, spellId, proto->ItemId))
+			continue;
+
+		std::vector<int32> neededEntries = PendingObjectiveEntries(ai, proto->ItemId);
+
+		if (neededEntries.empty())
+			continue;
+
+		float radius = GetScriptTargetRadius(spellInfo, bot->GetMap());
+		float castRange = GetSpellMaxRange(sSpellRangeStore.LookupEntry(spellInfo->rangeIndex));
+
+		if (castRange > 0.f && castRange < 50000.f && castRange < radius)
+			radius = castRange;
+
+		uint32 targetType = spellInfo->EffectImplicitTargetA[EFFECT_INDEX_0];
+		uint32 secondType = spellInfo->EffectImplicitTargetB[EFFECT_INDEX_0];
+
+		if (targetType == TARGET_UNIT_SCRIPT_NEAR_CASTER)
+		{
+			std::vector<int32> scriptEntries = ScriptTargetEntries(ai, proto->ItemId, spellId, SPELL_TARGET_TYPE_CREATURE);
+
+			if (scriptEntries.empty() || !HasSpellFocusNearby(bot, spellInfo))
+				continue;
+
+			Unit* unit = NearestNeededUnit(bot, scriptEntries, radius, usedTargets, now);
+
+			if (!unit)
+				continue;
+
+			result.item = item;
+			result.unit = unit;
+			return result;
+		}
+
+		if (targetType == TARGET_GAMEOBJECT || targetType == TARGET_GAMEOBJECT_SCRIPT_NEAR_CASTER ||
+			secondType == TARGET_GAMEOBJECT || secondType == TARGET_GAMEOBJECT_SCRIPT_NEAR_CASTER)
+		{
+			if (!HasSpellFocusNearby(bot, spellInfo))
+				continue;
+
+			std::vector<int32> objectEntries = neededEntries;
+
+			for (int32 entry : ScriptTargetEntries(ai, proto->ItemId, spellId, SPELL_TARGET_TYPE_GAMEOBJECT))
+				objectEntries.push_back(entry);
+
+			GameObject* object = NearestNeededGameObject(bot, objectEntries, radius);
+
+			if (!object)
+				continue;
+
+			auto used = usedTargets.find(object->GetObjectGuid());
+
+			if (used != usedTargets.end() && used->second > now)
+				continue;
+
+			result.item = item;
+			result.gameObject = object;
+			return result;
+		}
+
+		bool picksUnit = targetType == TARGET_UNIT || targetType == TARGET_UNIT_ENEMY;
+
+		if (!picksUnit && (IsHereUseTarget(targetType) || (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION)))
+		{
+			if (!HasSpellFocusNearby(bot, spellInfo))
+				continue;
+
+			auto usedSelf = usedTargets.find(bot->GetObjectGuid());
+
+			if (usedSelf != usedTargets.end() && usedSelf->second > now)
+				continue;
+
+			float hereRadius = std::min(radius, 40.f);
+
+			if (!spellInfo->RequiresSpellFocus &&
+				!NearestNeededUnit(bot, neededEntries, hereRadius, usedTargets, now) &&
+				!NearestNeededGameObject(bot, neededEntries, hereRadius))
+				continue;
+
+			result.item = item;
+			return result;
+		}
+	}
+
+	return result;
+}
+
+bool NeedQuestObjectiveValue::HasIncompleteObjective(PlayerbotAI* ai)
+{
+	QuestStatusMap& questStatusMap = ai->GetBot()->getQuestStatusMap();
+
+	for (auto& [questId, questStatusData] : questStatusMap)
+	{
+		Quest const* quest = sObjectMgr.GetQuestTemplate(questId);
+
+		if (!quest || !quest->IsActive() || questStatusData.m_status != QUEST_STATUS_INCOMPLETE)
+			continue;
+
+		for (uint32 objective = 0; objective < QUEST_OBJECTIVES_COUNT; objective++)
+		{
+			if (quest->ReqCreatureOrGOId[objective] != 0 && quest->ReqCreatureOrGOCount[objective] != 0 &&
+				questStatusData.m_creatureOrGOcount[objective] < quest->ReqCreatureOrGOCount[objective])
+				return true;
+
+			if (quest->ReqItemCount[objective] != 0 &&
+				questStatusData.m_itemcount[objective] < quest->ReqItemCount[objective])
+				return true;
+		}
+	}
+
+	return false;
+}
+
 bool NeedForQuestValue::Calculate()
 {
 	if (!Qualified::isValidNumberString(getQualifier()))
@@ -378,43 +868,21 @@ bool NeedForQuestValue::Calculate()
 
 	int32 entry = stoi(getQualifier());
 
-	const PlayerTravelInfo& info(bot);
-
-	std::list<GuidPosition> retQuestObjectives;
-
 	QuestStatusMap& questStatusMap = bot->getQuestStatusMap();
 
-	for (auto& questStatus : questStatusMap)
+	for (auto& [questId, questStatusData] : questStatusMap)
 	{
-		uint32 questId = questStatus.first;
-
 		Quest const* quest = sObjectMgr.GetQuestTemplate(questId);
 
-		if (!quest || !quest->IsActive())
-		{
-			continue;
-		}
-
-		QuestStatusData statusData = questStatus.second;
-
-		if (statusData.m_status != QUEST_STATUS_INCOMPLETE)
+		if (!quest || !quest->IsActive() || questStatusData.m_status != QUEST_STATUS_INCOMPLETE)
 			continue;
 
 		for (uint32 objective = 0; objective < QUEST_OBJECTIVES_COUNT; objective++)
 		{
-			std::vector<std::string> qualifier = { std::to_string(questId), std::to_string(objective) };
-
-			if (!AI_VALUE2(bool, "need quest objective", Qualified::MultiQualify(qualifier, ",")))
+			if (!NeedQuestObjectiveValue::IsNeeded(ai, questId, objective, entry))
 				continue;
 
-			DestinationList destinations = sTravelMgr.GetDestinations(info, uint32(TravelDestinationPurpose::QuestAllObjective), {int32(questId)}, false, 0);
-			
-			for (auto destination : destinations)
-			{
-                if (entry == destination->GetEntry())
-					return true;
-
-			}
+			return true;
 		}
 	}
 
@@ -743,7 +1211,12 @@ bool CanUseItemOn::Calculate()
 			}
 
 			if (ai->CanCastSpell(spellId, unit, 0, false, nullptr, true))
+			{
+				if (CanUseItemOn::IsQuestItemForEntry(ai, itemId, (int32)guidP.GetEntry()))
+					return true;
+
 				return tryRandomCast;
+			}
 		}
 		else if (gameObject)
 		{

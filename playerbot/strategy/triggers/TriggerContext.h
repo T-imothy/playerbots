@@ -28,6 +28,7 @@
 #include "MechanarDungeonTriggers.h"
 #include "GlyphTriggers.h"
 #include "WorldBuffTravelTriggers.h"
+#include "NewPetTrigger.h"
 
 #ifdef GenerateBotTests
 #include "../tests/TestTriggers.h"
@@ -141,6 +142,7 @@ namespace ai
                 creators["corpse near"] = [](PlayerbotAI* ai) { return new CorpseNearTrigger(ai); };
                 creators["party member dead"] = [](PlayerbotAI* ai) { return new PartyMemberDeadTrigger(ai); };
                 creators["no pet"] = [](PlayerbotAI* ai) { return new NoPetTrigger(ai); };
+            creators["new pet"] = [](PlayerbotAI* ai) { return new NewPetTrigger(ai); };
                 creators["has attackers"] = [](PlayerbotAI* ai) { return new HasAttackersTrigger(ai); };
                 creators["no possible targets"] = [](PlayerbotAI* ai) { return new NoPossibleTargetsTrigger(ai); };
                 creators["possible adds"] = [](PlayerbotAI* ai) { return new PossibleAddsTrigger(ai); };
@@ -277,6 +279,7 @@ namespace ai
                 creators["rpg buy petition"] = [](PlayerbotAI* ai) { return new RpgBuyPetitionTrigger(ai); };
                 creators["rpg use"] = [](PlayerbotAI* ai) { return new RpgUseTrigger(ai); };
                 creators["rpg quest use"] = [](PlayerbotAI* ai) { return new RpgQuestUseTrigger(ai); };
+            creators["quest item ready"] = [](PlayerbotAI* ai) { return new QuestItemReadyTrigger(ai); };
                 creators["rpg ai chat"] = [](PlayerbotAI* ai) { return new RpgAIChatTrigger(ai); };
                 creators["rpg spell"] = [](PlayerbotAI* ai) { return new RpgSpellTrigger(ai); };
                 creators["rpg spell click"] = [](PlayerbotAI* ai) { return new RpgSpellClickTrigger(ai); };

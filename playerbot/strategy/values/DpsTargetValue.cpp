@@ -7,6 +7,7 @@
 #include "playerbot/strategy/actions/DungeonActions.h"
 #include "playerbot/strategy/actions/MoltenCoreDungeonActions.h"
 #include "playerbot/strategy/actions/BlackwingLairDungeonActions.h"
+#include "RtiValue.h"
 
 using namespace ai;
 
@@ -56,6 +57,8 @@ ObjectGuid DpsTargetValue::Calculate()
         MoltenCorePriorityTargetAction priority(ai);
         if (Unit* target=priority.GetTarget()) return target->GetObjectGuid();
     }
+    ObjectGuid ordered = CombatOrderTargetValue::FindTarget(ai, false);
+    if (ordered) return ordered;
     Unit* rti = ai->GetUnit(RtiTargetValue::Calculate());
     if (rti && PossibleAttackTargetsValue::IsPossibleTarget(rti, bot, sPlayerbotAIConfig.sightDistance, true) &&
         !MeleeCcCheck(ai).Protected(rti)) return rti->GetObjectGuid();

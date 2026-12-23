@@ -207,10 +207,27 @@ namespace ai
 
     //---------------------------------------------------------------------------------------------------------------------
 
+    // How much healing a spell gives per mana. The higher the better. Values are compared as numbers.
+    enum class HealingManaEfficiency : uint8
+    {
+        VERY_LOW = 1,
+        LOW = 2,
+        MEDIUM = 4,
+        HIGH = 8,
+        VERY_HIGH = 16,
+        SUPERIOR = 32
+    };
+
     class CastHealingSpellAction : public CastAuraSpellAction
     {
     public:
-        CastHealingSpellAction(PlayerbotAI* ai, std::string spell, uint8 estAmount = 15.0f, bool allowAuraRefresh = false) : CastAuraSpellAction(ai, spell, true), estAmount(estAmount), allowAuraRefresh(allowAuraRefresh) {}
+        CastHealingSpellAction(PlayerbotAI* ai, std::string spell, uint8 estAmount = 15.0f, HealingManaEfficiency manaEfficiency = HealingManaEfficiency::MEDIUM)
+            : CastAuraSpellAction(ai, spell, true), manaEfficiency(manaEfficiency), estAmount(estAmount), allowAuraRefresh(false) {}
+
+        // Read by the conserve mana strategy. estAmount is the percent of a target's health the spell restores.
+        HealingManaEfficiency manaEfficiency;
+        uint8 estAmount;
+        CastHealingSpellAction(PlayerbotAI* ai, std::string spell, uint8 estAmount, bool allowAuraRefresh) : CastAuraSpellAction(ai, spell, true), manaEfficiency(HealingManaEfficiency::MEDIUM), estAmount(estAmount), allowAuraRefresh(allowAuraRefresh) {}
         bool Execute(Event& event) override;
         
     protected:
@@ -220,14 +237,13 @@ namespace ai
         bool isUseful() override;
 
     protected:
-        uint8 estAmount;
         bool allowAuraRefresh;
     };
 
     class CastAoeHealSpellAction : public CastHealingSpellAction
     {
     public:
-    	CastAoeHealSpellAction(PlayerbotAI* ai, std::string spell, uint8 estAmount = 15.0f) : CastHealingSpellAction(ai, spell, estAmount) {}
+    	CastAoeHealSpellAction(PlayerbotAI* ai, std::string spell, uint8 estAmount = 15.0f, HealingManaEfficiency manaEfficiency = HealingManaEfficiency::MEDIUM) : CastHealingSpellAction(ai, spell, estAmount, manaEfficiency) {}
 		virtual std::string GetTargetName() override { return "party member to heal"; }
         virtual bool isUseful() override;
     };
@@ -252,7 +268,7 @@ namespace ai
     class HealPartyMemberAction : public CastHealingSpellAction, public PartyMemberActionNameSupport
     {
     public:
-        HealPartyMemberAction(PlayerbotAI* ai, std::string spell, uint8 estAmount = 15.0f) : CastHealingSpellAction(ai, spell, estAmount), PartyMemberActionNameSupport(spell) {}
+        HealPartyMemberAction(PlayerbotAI* ai, std::string spell, uint8 estAmount = 15.0f, HealingManaEfficiency manaEfficiency = HealingManaEfficiency::MEDIUM) : CastHealingSpellAction(ai, spell, estAmount, manaEfficiency), PartyMemberActionNameSupport(spell) {}
         virtual std::string getName() override { return PartyMemberActionNameSupport::getName(); }
 		virtual std::string GetTargetName() override { return "party member to heal"; }
     };
@@ -260,7 +276,7 @@ namespace ai
     class HealHotPartyMemberAction : public HealPartyMemberAction
     {
     public:
-        HealHotPartyMemberAction(PlayerbotAI* ai, std::string spell) : HealPartyMemberAction(ai, spell) {}
+        HealHotPartyMemberAction(PlayerbotAI* ai, std::string spell, uint8 estAmount = 15.0f, HealingManaEfficiency manaEfficiency = HealingManaEfficiency::MEDIUM) : HealPartyMemberAction(ai, spell, estAmount, manaEfficiency) {}
         virtual bool isUseful() override;
     };
 

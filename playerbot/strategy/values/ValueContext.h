@@ -27,6 +27,7 @@
 #include "MasterTargetValue.h"
 #include "LineTargetValue.h"
 #include "TankTargetValue.h"
+#include "SmartTankTargetValue.h"
 #include "DpsTargetValue.h"
 #include "CcTargetValue.h"
 #include "CurrentCcTargetValue.h"
@@ -195,7 +196,7 @@ namespace ai
                 creators["self target"] = [](PlayerbotAI* ai) { return new SelfTargetValue(ai); };
                 creators["master target"] = [](PlayerbotAI* ai) { return new MasterTargetValue(ai); };
                 creators["line target"] = [](PlayerbotAI* ai) { return new LineTargetValue(ai); };
-                creators["tank target"] = [](PlayerbotAI* ai) { return new TankTargetValue(ai); };
+            creators["tank target"] = [](PlayerbotAI* ai) { return new SmartTankTargetValue(ai); };
                 creators["dps target"] = [](PlayerbotAI* ai) { return new DpsTargetValue(ai); };
                 creators["dps aoe target"] = [](PlayerbotAI* ai) { return new DpsAoeTargetValue(ai); };
                 creators["least hp target"] = [](PlayerbotAI* ai) { return new LeastHpTargetValue(ai); };
@@ -279,6 +280,7 @@ namespace ai
 
                 creators["rti cc"] = [](PlayerbotAI* ai) { return new RtiCcValue(ai); };
                 creators["rti"] = [](PlayerbotAI* ai) { return new RtiValue(ai); };
+            creators["combat order target"] = [](PlayerbotAI* ai) { return new CombatOrderTargetValue(ai); };
                 creators["position"] = [](PlayerbotAI* ai) { return new PositionValue(ai); };
                 creators["pos"] = [](PlayerbotAI* ai) { return new SinglePositionValue(ai); };
                 creators["current position"] = [](PlayerbotAI* ai) { return new CurrentPositionValue(ai); };
@@ -326,6 +328,8 @@ namespace ai
                 creators["aoe count"] = [](PlayerbotAI* ai) { return new AoeCountValue(ai); };
                 creators["aoe position"] = [](PlayerbotAI* ai) { return new AoePositionValue(ai); };
                 creators["outfit list"] = [](PlayerbotAI* ai) { return new OutfitListValue(ai); };
+            creators["resist order"] = [](PlayerbotAI* ai) { return new ResistOrderValue(ai); };
+            creators["resist order strategies"] = [](PlayerbotAI* ai) { return new ResistOrderValue(ai, "resist order strategies"); };
 
                 creators["random bot update"] = [](PlayerbotAI* ai) { return new RandomBotUpdateValue(ai); };
                 creators["nearest non bot players"] = [](PlayerbotAI* ai) { return new NearestNonBotPlayersValue(ai); };
@@ -344,6 +348,8 @@ namespace ai
                 creators["next rpg action"] = [](PlayerbotAI* ai) { return new NextRpgActionValue(ai); };
                 creators["talk target"] = [](PlayerbotAI* ai) { return new TalkTargetValue(ai); };
                 creators["bot reliability"] = [](PlayerbotAI* ai) { return new BotReliabilityValue(ai); };
+            creators["fetch target"] = [](PlayerbotAI* ai) { return new FetchTargetValue(ai); };
+            creators["fetch requester"] = [](PlayerbotAI* ai) { return new FetchTargetValue(ai, "fetch requester"); };
                 creators["attack target"] = [](PlayerbotAI* ai) { return new AttackTargetValue(ai); };
                 creators["pull target"] = [](PlayerbotAI* ai) { return new PullTargetValue(ai); };
                 creators["follow target"] = [](PlayerbotAI* ai) { return new FollowTargetValue(ai); };
@@ -382,6 +388,7 @@ namespace ai
                 creators["need quest objective"] = [](PlayerbotAI* ai) { return new NeedQuestObjectiveValue(ai); };
                 creators["need for quest"] = [](PlayerbotAI* ai) { return new NeedForQuestValue(ai); };
                 creators["can use item on"] = [](PlayerbotAI* ai) { return new CanUseItemOn(ai); };
+            creators["quest item used targets"] = [](PlayerbotAI* ai) { return new QuestItemUsedTargetsValue(ai); };
                 creators["quest reward"] = [](PlayerbotAI* ai) { return new QuestRewardValue(ai); };
                 creators["has nearby quest taker"] = [](PlayerbotAI* ai) { return new HasNearbyQuestTakerValue(ai); };
 
@@ -472,6 +479,7 @@ namespace ai
                 creators["needs profession reagents"] = [](PlayerbotAI* ai) { return new NeedsProfessionReagentsValue(ai); };
 
                 creators["experience"] = [](PlayerbotAI* ai) { return new ExperienceValue(ai); };
+            creators["progress"] = [](PlayerbotAI* ai) { return new ProgressValue(ai); };
                 creators["honor"] = [](PlayerbotAI* ai) { return new HonorValue(ai); };
 
                 creators["entry loot usage"] = [](PlayerbotAI* ai) { return new EntryLootUsageValue(ai); };
@@ -545,6 +553,7 @@ namespace ai
                 //Stuck
                 creators["time since last change"] = [](PlayerbotAI* ai) { return new TimeSinceLastChangeValue(ai); };
                 creators["distance moved since"] = [](PlayerbotAI* ai) { return new DistanceMovedSinceValue(ai); };
+            creators["combat health age"] = [](PlayerbotAI* ai) { return new CombatHealthAgeValue(ai); };
 
                 creators["runeforge spells"] = [](PlayerbotAI* ai) { return new RuneForgeSpellsValue(ai); };
                 creators["best runeforge spell"] = [](PlayerbotAI* ai) { return new BestRuneForgeSpellValue(ai); };

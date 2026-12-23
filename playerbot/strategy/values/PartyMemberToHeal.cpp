@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "PartyMemberToHeal.h"
+#include "playerbot/strategy/generic/KarazhanDungeonStrategies.h"
 #include "playerbot/strategy/actions/BlackwingLairDungeonActions.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
@@ -235,6 +236,14 @@ bool PartyMemberToHeal::Check(Unit* player)
         return false;
                                                      
     if (sServerFacade.GetDistance2d(bot, player) > maxDist)
+        return false;
+
+    // Ignore players who have netherspite tank aura to avoid heal canceling
+    NetherspiteFightStrategy* strategy = NetherspiteFightStrategy::Get(ai);
+    if (strategy && player->HasAura(30421))
+        return false;
+
+    if (!sServerFacade.IsWithinLOSInMap(bot, player))
         return false;
 
     return true;

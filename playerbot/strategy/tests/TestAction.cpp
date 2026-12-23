@@ -5,6 +5,7 @@
 #include "playerbot/BotState.h"
 #include "playerbot/strategy/values/PositionValue.h"
 #include "playerbot/TravelMgr.h"
+#include "playerbot/strategy/actions/MovementActions.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -34,6 +35,8 @@
 #ifdef MANTECH_RAID_LAB
 #include "World/RaidLab.h"
 #endif
+#include "Entities/Transports.h"
+#include "playerbot/strategy/values/LastMovementValue.h"
 
 using namespace ai;
 
@@ -43,6 +46,7 @@ TestAction::TestAction(PlayerbotAI* ai, std::string name)
     RegisterCommands();
     RegisterMonitors();
     commands.push_back(std::make_unique<RequireEquip>());
+    commands.push_back(std::make_unique<RequireTravelCopy>());
     commands.push_back(std::make_unique<CleanupParty>());
     TestRegistry::GetAvailableTests();
 }
@@ -66,12 +70,14 @@ void TestAction::RegisterCommands()
     commands.push_back(std::make_unique<CommandSetupTeleport>());
     commands.push_back(std::make_unique<CommandSetupGM>());
     commands.push_back(std::make_unique<CommandSetupSetDestination>());
+    commands.push_back(std::make_unique<CommandSetupTravelCopy>());
     commands.push_back(std::make_unique<CommandRequireCreatureAlive>());
     commands.push_back(std::make_unique<CommandSetupRpgTarget>());
     commands.push_back(std::make_unique<CommandSetupPull>());
     commands.push_back(std::make_unique<CommandSetupGiveItem>());
     commands.push_back(std::make_unique<CommandSetupEquipItem>());
     commands.push_back(std::make_unique<CommandSpawnMob>());
+    commands.push_back(std::make_unique<CommandSetupStealth>());
     commands.push_back(std::make_unique<CommandFollowFocus>());
     commands.push_back(std::make_unique<CommandKillFocus>());
     commands.push_back(std::make_unique<CommandAwaitFocusCorpse>());
@@ -80,6 +86,7 @@ void TestAction::RegisterCommands()
     commands.push_back(std::make_unique<CommandPartyDespawnBot>());
     commands.push_back(std::make_unique<CommandPartyForm>());
     commands.push_back(std::make_unique<CommandPartySpawnGroup>());
+    commands.push_back(std::make_unique<CommandPartyRaid>());
     commands.push_back(std::make_unique<CommandFlowObserve>());
     commands.push_back(std::make_unique<CommandFlowMonitor>());
     commands.push_back(std::make_unique<CommandFlowWaitGroup>());
@@ -87,6 +94,8 @@ void TestAction::RegisterCommands()
     commands.push_back(std::make_unique<CommandFlowWait>());
     commands.push_back(std::make_unique<CommandFlowRepeat>());
     commands.push_back(std::make_unique<CommandSetValue>());
+    commands.push_back(std::make_unique<CommandSetupTransportMode>());
+    commands.push_back(std::make_unique<CommandSetupBoardTransport>());
     commands.push_back(std::make_unique<CommandDebug>());
     commands.push_back(std::make_unique<CommandRecord>());
     commands.push_back(std::make_unique<CommandRead>());
@@ -115,6 +124,9 @@ void TestAction::RegisterMonitors()
     monitors.push_back(std::make_unique<MonitorCombatHp>());
     monitors.push_back(std::make_unique<MonitorNotInCombat>());
     monitors.push_back(std::make_unique<MonitorMovementDistance>());
+    monitors.push_back(std::make_unique<MonitorMovementArrived>());
+    monitors.push_back(std::make_unique<MonitorMovementRodeTransport>());
+    monitors.push_back(std::make_unique<MonitorMovementLeftTransport>());
     monitors.push_back(std::make_unique<MonitorNotOnMap>());
     monitors.push_back(std::make_unique<MonitorMovementUnderground>());
     monitors.push_back(std::make_unique<MonitorMovementCanNotReachNodes>());
@@ -122,8 +134,11 @@ void TestAction::RegisterMonitors()
     monitors.push_back(std::make_unique<MonitorMovementSpawnDistance>());
     monitors.push_back(std::make_unique<MonitorCombatMob>());
     monitors.push_back(std::make_unique<MonitorCombatMobHome>());
+    monitors.push_back(std::make_unique<MonitorCombatTankTargetLoose>());
     monitors.push_back(std::make_unique<MonitorCombatDeadMobs>());
     monitors.push_back(std::make_unique<MonitorCombatPartyXp>());
+    monitors.push_back(std::make_unique<MonitorCombatMobDistance>());
+    monitors.push_back(std::make_unique<MonitorCombatGroupDistance>());
     monitors.push_back(std::make_unique<MonitorCombatPartyWiped>());
     monitors.push_back(std::make_unique<MonitorStateFaction>());
     monitors.push_back(std::make_unique<MonitorStateGroupSize>());
@@ -150,6 +165,8 @@ void TestAction::RegisterMonitors()
     monitors.push_back(std::make_unique<MonitorSpawnAlive>());
     monitors.push_back(std::make_unique<MonitorSpawnResurrected>());
     monitors.push_back(std::make_unique<MonitorSpawnDead>());
+    monitors.push_back(std::make_unique<MonitorStateTargetHeld>());
+    monitors.push_back(std::make_unique<MonitorStateTargetLost>());
 }
 
 bool TestAction::Execute(Event& event)
@@ -214,6 +231,10 @@ bool TestAction::Execute(Event& event)
         if (bot->IsInWorld())
             ctx.testStartPosition = WorldPosition(bot);
 
+        LastMovement& startMove = AI_VALUE(LastMovement&, "last movement");
+
+        ctx.transportRideCredited = startMove.rideTotalMs + (startMove.ride.active() ? startMove.ride.riddenMs : 0);
+
         if (TravelTarget* travelTarget = AI_VALUE(TravelTarget*, "travel target"))
             sTravelMgr.SetNullTravelTarget(travelTarget);
 
@@ -226,6 +247,7 @@ bool TestAction::Execute(Event& event)
 
         TellMaster(std::string("Starting test: ") + ctx.testName);
         LogToConsole(std::string("[TestAction] Bot ") + bot->GetName() + " starting test: " + ctx.testName);
+        LogRunRecord("START", "");
     }
 
     SET_AI_VALUE2(bool, "manual bool", "is running test", true);
@@ -377,6 +399,8 @@ void TestAction::CheckMonitors()
 {
     //LogToConsole("[TestAction] CheckMonitors called, monitor count: " + std::to_string(ctx.monitors.size()));
 
+    UpdateTransportRide();
+
     for (const auto& monitorStr : ctx.monitors)
     {
         for (const auto& monitor : monitors)
@@ -399,6 +423,61 @@ void TestAction::CheckMonitors()
     }
 }
 
+void TestAction::UpdateTransportRide()
+{
+    if (!bot->IsInWorld())
+        return;
+
+    GenericTransport* transport = bot->GetTransport();
+    uint32 now = WorldTimer::getMSTime();
+    LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
+
+    auto creditRide = [this](uint32 delta, uint32 entry)
+    {
+        if (!delta)
+            return;
+
+        ctx.transportRideMs[0] += delta;
+
+        if (entry)
+            ctx.transportRideMs[entry] += delta;
+    };
+
+    const uint32 rideTotal = lastMove.rideTotalMs + (lastMove.ride.active() ? lastMove.ride.riddenMs : 0);
+
+    if (rideTotal > ctx.transportRideCredited)
+    {
+        creditRide(rideTotal - ctx.transportRideCredited, lastMove.ride.active() ? lastMove.ride.entry : lastMove.lastRideEntry);
+        ctx.transportRideCredited = rideTotal;
+    }
+    else if (rideTotal < ctx.transportRideCredited)
+        ctx.transportRideCredited = rideTotal;
+
+    if (transport)
+        ctx.transportLeaveTick = 0;
+    else if (ctx.transportRideOnLastTick)
+    {
+        WorldPosition botPos(bot);
+
+        ctx.transportLeaveTick = now;
+        ctx.transportLeaveAtStop = ctx.transportRideLastAtStop
+            || (botPos.getMapId() == ctx.transportRideLastPos.getMapId() && botPos.distance(ctx.transportRideLastPos) <= 75.0f);
+    }
+    else if (ctx.transportLeaveTick && WorldTimer::getMSTimeDiff(ctx.transportLeaveTick, now) >= 10000)
+    {
+        if (!ctx.transportLeaveAtStop)
+            ctx.transportLeftAway = true;
+
+        ctx.transportLeaveTick = 0;
+    }
+
+    WorldPosition stopPosition;
+
+    ctx.transportRideOnLastTick = transport != nullptr;
+    ctx.transportRideLastPos = transport ? WorldPosition(bot) : WorldPosition();
+    ctx.transportRideLastAtStop = transport && MovementAction::TransportAtStop(transport, stopPosition);
+}
+
 void TestAction::SetResult(TestResult newResult, const std::string& msg)
 {
     if (ctx.result != TestResult::PENDING)
@@ -406,6 +485,12 @@ void TestAction::SetResult(TestResult newResult, const std::string& msg)
 
     ctx.result = newResult;
     ctx.resultMessage = msg;
+
+    if (ctx.spawnRequest)
+    {
+        ctx.spawnRequest->cancelled.store(true, std::memory_order_release);
+        ctx.spawnRequest.reset();
+    }
 
     std::string resultStr;
     switch (newResult)
@@ -449,6 +534,7 @@ void TestAction::ReportResult()
                           ctx.resultMessage;
     LogToConsole(logLine);
     LogToFile(logLine);
+    LogRunRecord("END", resultStr);
 
     RESET_AI_VALUE2(bool, "manual bool", "is running test");
 
@@ -469,7 +555,7 @@ void TestAction::ReportResult()
         LogToConsole(logLine);
 
         if (ai->GetHolder())
-            ai->GetHolder()->DeleteBot(bot->GetObjectGuid(), false);        
+            ai->GetHolder()->DeleteBotDeferred(bot->GetObjectGuid(), false);        
     }
 }
 
@@ -484,12 +570,47 @@ void TestAction::TellMaster(const std::string& msg)
 
 void TestAction::LogToConsole(const std::string& msg)
 {
-    sLog.outString(msg.c_str());
+    sLog.outString("%s", msg.c_str());
 }
 
 void TestAction::LogToFile(const std::string& msg)
 {
-    sPlayerbotAIConfig.log("bot_test_results.log", msg.c_str());
+    sPlayerbotAIConfig.logRaw("bot_test_results.log", msg);
+}
+
+void TestAction::LogRunRecord(const std::string& kind, const std::string& verdict)
+{
+    if (!sPlayerbotAIConfig.hasLog("bot_test_runs.csv"))
+        return;
+
+    if (kind == "END" && !ctx.testStartTime)
+        return;
+
+    auto quoted = [](std::string text)
+    {
+        for (char& c : text)
+            if (c == '"' || c == '\n' || c == '\r')
+                c = c == '"' ? '\'' : ' ';
+        return "\"" + text + "\"";
+    };
+
+    std::string travelTarget;
+    std::string lastAction;
+    if (kind == "END")
+    {
+        lastAction = ai->HandleRemoteCommand("action");
+        TravelTarget* target = AI_VALUE(TravelTarget*, "travel target");
+        if (target && target->GetDestination())
+            travelTarget = target->GetDestination()->GetTitle();
+    }
+
+    std::ostringstream out;
+    out << sPlayerbotAIConfig.GetTimestampStr() << "+00," << time(nullptr) << "," << kind << ",";
+    out << bot->GetObjectGuid().GetCounter() << "," << bot->GetName() << "," << ctx.testName << "," << verdict << ",";
+    out << (kind == "END" && ctx.testStartTime ? WorldTimer::getMSTimeDiff(ctx.testStartTime, WorldTimer::getMSTime()) : 0) << ",";
+    out << sPlayerbotAIConfig.LocationColumns(bot) << ",";
+    out << quoted(kind == "END" ? ctx.resultMessage : "") << "," << quoted(lastAction) << "," << quoted(travelTarget);
+    sPlayerbotAIConfig.logRaw("bot_test_runs.csv", out.str());
 }
 
 void TestAction::DeactivateStrategy()

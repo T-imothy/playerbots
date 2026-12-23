@@ -52,6 +52,10 @@ Player* GuidManageAction::GetPlayer(Event event)
 
 bool GuidManageAction::Execute(Event& event)
 {
+    // The guild and its members, who can be on other maps, are written in the world thread
+    if (ai->RunActionInWorldThread(getName(), event))
+        return true;
+
     Player* player = GetPlayer(event);
 
     if (!player || !PlayerIsValid(player) || player == bot)
@@ -69,7 +73,12 @@ bool GuildManageNearbyAction::Execute(Event& event)
     uint32 found = 0;
 
     Guild* guild = sGuildMgr.GetGuildById(bot->GetGuildId());
+    if (!guild)
+        return false;
+
     MemberSlot* botMember = guild->GetMemberSlot(bot->GetObjectGuid());
+    if (!botMember)
+        return false;
 
     std::list<ObjectGuid> nearGuids = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid> >("nearest friendly players")->Get();
     for (auto& guid : nearGuids)
@@ -232,13 +241,22 @@ bool GuildManageNearbyAction::isUseful()
         return false;
 
     Guild* guild = sGuildMgr.GetGuildById(bot->GetGuildId());
+    if (!guild)
+        return false;
+
     MemberSlot* botMember = guild->GetMemberSlot(bot->GetObjectGuid());
+    if (!botMember)
+        return false;
 
     return  guild->HasRankRight(botMember->RankId, GR_RIGHT_DEMOTE) || guild->HasRankRight(botMember->RankId, GR_RIGHT_PROMOTE) || guild->HasRankRight(botMember->RankId, GR_RIGHT_INVITE);
 }
 
 bool GuildLeaveAction::Execute(Event& event)
 {
+    // The guild and its members, who can be on other maps, are written in the world thread
+    if (ai->RunActionInWorldThread(getName(), event))
+        return true;
+
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
     Player* owner = event.getOwner();
     if (owner && !ai->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_GUILD, false, owner, true))
@@ -248,7 +266,9 @@ bool GuildLeaveAction::Execute(Event& event)
     }
 
     Guild* guild = sGuildMgr.GetGuildById(bot->GetGuildId()); 
-    
+    if (!guild)
+        return false;
+
     if (guild->GetMemberSize() > sPlayerbotAIConfig.guildMaxBotLimit)
     {
         std::map<std::string, std::string> placeholders;

@@ -13,6 +13,8 @@
 #include "Entities/Transports.h"
 #include "MotionGenerators/PathFinder.h"
 #include "playerbot/PlayerbotLLMInterface.h"
+#include "playerbot/TransportTrace.h"
+#include "playerbot/strategy/actions/MovementActions.h"
 
 #ifdef MANGOSBOT_TWO
 #include "Vmap/VMapFactory.h"
@@ -24,6 +26,8 @@
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
 
+#include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include "SayAction.h"
 #ifdef GenerateBotTests
@@ -1406,7 +1410,7 @@ bool DebugAction::HandleGPS(Event& event, Player* requester, const std::string& 
 
     if (!sPlayerbotAIConfig.isLogOpen("gps.csv"))
         sPlayerbotAIConfig.openLog("gps.csv", "a", true);
-    sPlayerbotAIConfig.log("gps.csv", out.str().c_str());
+    sPlayerbotAIConfig.logRaw("gps.csv", out.str());
 
     return true;
 }
@@ -1600,6 +1604,17 @@ bool DebugAction::HandleMotion(Event& event, Player* requester, const std::strin
 
 bool DebugAction::HandleTransport(Event& event, Player* requester, const std::string& text)
 {
+    std::string param = text.length() > std::string("transport").size() ? text.substr(std::string("transport").size() + 1) : std::string();
+
+    if (param.compare(0, 4, "info") == 0)
+        return HandleTransportInfo(requester, param.length() > 4 ? param.substr(5) : std::string());
+
+    if (param.compare(0, 5, "state") == 0)
+        return HandleTransportState(requester);
+
+    if (param.compare(0, 6, "wander") == 0)
+        return HandleTransportWander(requester);
+
     std::vector<GenericTransport*> transports;
 
     for (auto trans : WorldPosition(bot).getTransports())
@@ -1637,9 +1652,154 @@ bool DebugAction::HandleTransport(Event& event, Player* requester, const std::st
     return true;
 }
 
+bool DebugAction::HandleTransportInfo(Player* requester, const std::string& param)
+{
+    uint32 entry = 0;
+
+    if (!param.empty() && std::all_of(param.begin(), param.end(), [](unsigned char c) { return std::isdigit(c); }))
+        entry = (uint32)std::stoul(param);
+
+    WorldPosition botPos(bot);
+    std::set<GenericTransport*> found = entry ? botPos.getTransports(entry) : botPos.getTransports();
+
+    std::vector<GenericTransport*> transports(found.begin(), found.end());
+    std::sort(transports.begin(), transports.end(), [botPos](GenericTransport* i, GenericTransport* j) { return botPos.distance(i) > botPos.distance(j); });
+
+    std::ostringstream head;
+    head << "transport info (" << (entry ? std::to_string(entry) : std::string("any")) << "): " << transports.size()
+         << " found, mode:" << sPlayerbotAIConfig.transportTeleportType << " trace:" << sPlayerbotAIConfig.transportTrace;
+    ai->TellPlayer(requester, head.str());
+
+    for (auto transport : transports)
+    {
+        GameObjectInfo const* data = sGOStorage.LookupEntry<GameObjectInfo>(transport->GetEntry());
+        std::string name = transport->GetName();
+
+        if (name.empty() && data)
+            name = data->name;
+
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(1);
+        out << name << " (" << transport->GetEntry() << ") guid:" << transport->GetGUIDLow()
+            << " map:" << transport->GetMapId() << " dist:" << botPos.distance(transport)
+            << " on:" << (bot->GetTransport() == transport ? 1 : 0)
+            << " geom:" << (botPos.isOnTransport(transport) ? 1 : 0);
+        ai->TellPlayer(requester, out.str());
+
+        if (Transport* mapTransport = dynamic_cast<Transport*>(transport))
+        {
+            uint32 period = mapTransport->GetPeriod();
+            uint32 progress = transport->GetPathProgress();
+            uint32 cycle = period ? progress % period : 0;
+
+            std::ostringstream state;
+            state << "  period:" << period << " progress:" << progress << " cycle:" << cycle;
+            ai->TellPlayer(requester, state.str());
+
+            for (auto& frame : mapTransport->GetKeyFrames())
+            {
+                if (!frame.Node)
+                    continue;
+
+                uint32 eta = period ? (frame.ArriveTime + period - cycle) % period : 0;
+
+                std::ostringstream stop;
+                stop << std::fixed << std::setprecision(2);
+                stop << "  stop " << frame.Index << " map:" << frame.Node->mapid
+                     << " " << frame.Node->x << "," << frame.Node->y << "," << frame.Node->z
+                     << " arrive:" << frame.ArriveTime << " depart:" << frame.DepartureTime
+                     << " eta:" << eta << "ms";
+
+                if (cycle >= frame.ArriveTime && cycle < frame.DepartureTime)
+                    stop << " DOCKED";
+
+                ai->TellPlayer(requester, stop.str());
+            }
+
+            continue;
+        }
+
+#if defined(MANGOSBOT_TWO) || MAX_EXPANSION == 2
+        Position pos;
+        uint32 pathProgress = 0;
+        transport->GetCurrentPathState(pos, pathProgress);
+
+        std::ostringstream elevator;
+        elevator << std::fixed << std::setprecision(2);
+        elevator << "  progress:" << pathProgress << " pos:" << pos.x << "," << pos.y << "," << pos.z;
+        ai->TellPlayer(requester, elevator.str());
+#else
+        ai->TellPlayer(requester, "  path state not available on this core");
+#endif
+    }
+
+    return true;
+}
+
+bool DebugAction::HandleTransportWander(Player* requester)
+{
+    GenericTransport* transport = bot->GetTransport();
+
+    if (!transport)
+    {
+        WorldPosition botPos(bot);
+
+        for (auto candidate : botPos.getTransports())
+        {
+            if (!transport || botPos.distance(candidate) < botPos.distance(transport))
+                transport = candidate;
+        }
+    }
+
+    if (!transport)
+    {
+        ai->TellPlayer(requester, "No transport nearby");
+        return true;
+    }
+
+    GameObjectInfo const* data = sGOStorage.LookupEntry<GameObjectInfo>(transport->GetEntry());
+    std::string name = transport->GetName();
+
+    if (name.empty() && data)
+        name = data->name;
+
+    if (bot->GetTransport() != transport)
+    {
+        WorldPosition stop;
+        MovementAction::TransportAtStop(transport, stop);
+
+        if (!MovementAction::MoveOnTransport(ai, transport, true, stop, WorldPosition()))
+        {
+            ai->TellPlayer(requester, "Could not board " + name + " - no deck point");
+            return true;
+        }
+
+        ai->TellPlayer(requester, "Boarded " + name);
+    }
+
+    const bool walked = MovementAction::WanderOnDeck(ai, transport);
+
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(1);
+    out << (walked ? "Walking on the deck of " : "No deck walk point on ") << name;
+    out << " (riding:" << (bot->GetTransport() ? 1 : 0) << " trace:" << sPlayerbotAIConfig.transportTrace << ")";
+    ai->TellPlayer(requester, out.str());
+
+    return true;
+}
+
+bool DebugAction::HandleTransportState(Player* requester)
+{
+    std::istringstream in(TransportTrace::instance().Describe(bot));
+    std::string line;
+
+    while (std::getline(in, line))
+        ai->TellPlayer(requester, line);
+
+    return true;
+}
 bool DebugAction::HandlePointOnTrans(Event& event, Player* requester, const std::string& text)
 {
-
     uint32 radius = 20;
     std::string param;
 
@@ -1800,7 +1960,7 @@ bool DebugAction::HandleDoTransport(Event& event, Player* requester, const std::
         }
     }
 
-    MovementAction::UseTransport(ai, entry, transPos, requester, param.find("tele") != std::string::npos);
+    MovementAction::UseTransport(ai, entry, transPos, requester, param.find("tele") != std::string::npos, "debug");
 
     return true;
 }
@@ -2638,6 +2798,7 @@ bool DebugAction::HandlePosition(Event& event, Player* requester, const std::str
             }
         }
 
+        std::shared_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx);
         std::vector<TravelNode*> nodes = sTravelNodeMap.getNodes(pos);
         std::ostringstream out;
         out << "Travel nodes near " << pos.getAreaName() << " (" << uint32(pos.getX()) << "," << uint32(pos.getY()) << "," << uint32(pos.getZ()) << "): " << nodes.size();
@@ -2663,7 +2824,7 @@ bool DebugAction::HandlePosition(Event& event, Player* requester, const std::str
             Player* master = ai->GetMaster();
             if (master)
             {
-                bot->TeleportTo(master->GetMapId(), master->GetPositionX(), master->GetPositionY(), master->GetPositionZ(), master->GetOrientation());
+                PlayerbotAI::TeleportSafe(bot, master->GetMapId(), master->GetPositionX(), master->GetPositionY(), master->GetPositionZ(), master->GetOrientation());
                 ai->TellPlayer(requester, "Teleported to master");
             }
             else
@@ -2676,7 +2837,7 @@ bool DebugAction::HandlePosition(Event& event, Player* requester, const std::str
         PositionTarget target = ParseLocation(teleParam, bot);
         if (target.valid)
         {
-            bot->TeleportTo(target.mapId, target.x, target.y, target.z, bot->GetOrientation());
+            PlayerbotAI::TeleportSafe(bot, target.mapId, target.x, target.y, target.z, bot->GetOrientation());
             std::ostringstream out;
             if (!target.name.empty())
                 out << "Teleported to " << target.name;
@@ -2977,6 +3138,7 @@ bool DebugAction::HandlePosition(Event& event, Player* requester, const std::str
             WorldPosition endPos(target.mapId, target.x, target.y, target.z);
             
             std::vector<WorldPosition> beginPath, endPath;
+            std::shared_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx);
             TravelNodeRoute route = sTravelNodeMap.getRoute(startPos, endPos, beginPath, endPath, bot);
             
             if (route.isEmpty())
@@ -3826,6 +3988,7 @@ bool DebugAction::HandleTravel(Event& event, Player* requester, const std::strin
             return false;
 
         std::vector<WorldPosition> beginPath, endPath;
+        std::shared_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx);
         TravelNodeRoute route = sTravelNodeMap.getRoute(botPos, *point, beginPath, endPath, bot);
 
         std::ostringstream out; out << "Traveling to " << dest->GetTitle() << ": ";
@@ -3917,7 +4080,7 @@ bool DebugAction::HandlePrintTravel(Event& event, Player* requester, const std::
 
                 //sPlayerbotAIConfig.log("travel.csv", out.str().c_str());
                 if(isActive)
-                    sPlayerbotAIConfig.log("travelActive.csv", out.str().c_str());
+                    sPlayerbotAIConfig.logRaw("travelActive.csv", out.str());
             }
 
             if (dest->GetPoints().empty())
@@ -4211,12 +4374,16 @@ bool DebugAction::HandleAddNode(Event& event, Player* requester, const std::stri
 
     std::string name = "USER:" + text.substr(9);
 
+    std::unique_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx);
+
     TravelNode* startNode = sTravelNodeMap.addNode(pos, name, false, false);
 
     for (auto& endNode : sTravelNodeMap.getNodes(pos, 2000))
     {
         endNode->setLinked(false);
     }
+
+    sTravelNodeMap.calculateCoverage();
 
     ai->TellPlayerNoFacing(requester, "Node " + name + " created.");
     
@@ -4229,6 +4396,8 @@ bool DebugAction::HandleRemNode(Event& event, Player* requester, const std::stri
 {
     WorldPosition pos(bot);
 
+    std::unique_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx);
+
     TravelNode* startNode = sTravelNodeMap.getNode(pos, nullptr, 50);
 
     if (!startNode)
@@ -4238,10 +4407,10 @@ bool DebugAction::HandleRemNode(Event& event, Player* requester, const std::stri
     {
         ai->TellPlayerNoFacing(requester, "Node can not be removed.");
     }
-    sTravelNodeMap.m_nMapMtx.lock();
     sTravelNodeMap.removeNode(startNode);
     ai->TellPlayerNoFacing(requester, "Node removed.");
-    sTravelNodeMap.m_nMapMtx.unlock();
+
+    nodeLock.unlock();
 
     sTravelNodeMap.setHasToGen();
 
@@ -4250,6 +4419,7 @@ bool DebugAction::HandleRemNode(Event& event, Player* requester, const std::stri
 
 bool DebugAction::HandleResetNode(Event& event, Player* requester, const std::string& text)
 {
+    std::unique_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx);
     for (auto& node : sTravelNodeMap.getNodes())
         node->setLinked(false);
     return true;
@@ -4257,9 +4427,15 @@ bool DebugAction::HandleResetNode(Event& event, Player* requester, const std::st
 
 bool DebugAction::HandleResetPath(Event& event, Player* requester, const std::string& text)
 {
+    std::unique_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx);
     for (auto& node : sTravelNodeMap.getNodes())
+    {
+        std::vector<TravelNode*> linkedNodes;
         for (auto& path : *node->getLinks())
-            node->removeLinkTo(path.first, true);
+            linkedNodes.push_back(path.first);
+        for (auto& linkedNode : linkedNodes)
+            node->removeLinkTo(linkedNode, true);
+    }
     return true;
 }
 
@@ -4291,8 +4467,15 @@ bool DebugAction::HandleSaveNode(Event& event, Player* requester, const std::str
 
 bool DebugAction::HandleLoadNode(Event& event, Player* requester, const std::string& text)
 {
-    std::thread t([] {if (sTravelNodeMap.removeNodes())
-        sTravelNodeMap.loadNodeStore(); });
+    std::thread t([] {
+        std::unique_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx, std::chrono::seconds(10));
+        if (!nodeLock.owns_lock())
+            return;
+
+        sTravelNodeMap.removeNodes();
+        sTravelNodeMap.loadNodeStore();
+        sTravelNodeMap.calculateCoverage();
+    });
 
     t.detach();
 
@@ -4302,6 +4485,8 @@ bool DebugAction::HandleLoadNode(Event& event, Player* requester, const std::str
 bool DebugAction::HandleShowNode(Event& event, Player* requester, const std::string& text)
 {
     WorldPosition pos(bot);
+
+    std::shared_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx);
 
     std::vector<TravelNode*> nodes = sTravelNodeMap.getNodes(pos, 500);
 
@@ -5782,6 +5967,7 @@ bool DebugAction::HandleNodes(Event& event, Player* requester, const std::string
                    " water=" + std::string(inWater ? "YES" : "NO") + 
                    " underwater=" + std::string(isUnderWater ? "YES" : "NO"));
 
+    std::shared_lock<std::shared_timed_mutex> nodeLock(sTravelNodeMap.m_nMapMtx);
     std::vector<TravelNode*> allNodes = sTravelNodeMap.getNodes(pos, -1.0f);
     ai->TellPlayer(requester, "Total nodes on map " + std::to_string(pos.getMapId()) + ": " + std::to_string(allNodes.size()));
 
@@ -6273,7 +6459,7 @@ bool DebugAction::HandleTransanal(Event& event, Player* requester, const std::st
                         }
                         out << ")\"";
 
-                        sPlayerbotAIConfig.log("transportanalysis.csv", out.str().c_str());
+                        sPlayerbotAIConfig.logRaw("transportanalysis.csv", out.str());
 
                         layerNr++;
                     }
@@ -6323,7 +6509,7 @@ bool DebugAction::HandleUpdownspace(Event& event, Player* requester, const std::
 #ifndef MANGOSBOT_TWO
     bool combinedHitDown = bot->GetMap()->GetHitPosition(botX, botY, startZ, destX_down, destY_down, destZ_down, 0);
 #else
-    bool combinedHitDown = bot->GetMap()->GetHitPosition(botX, botY, startZ, destX_down, destY_down, destZ_down, 0, 0);
+    bool combinedHitDown = bot->GetMap()->GetHitPosition(botX, botY, startZ, destX_down, destY_down, destZ_down, bot->GetPhaseMask(), 0);
 #endif
 
     if (vmapHitDown)
@@ -6349,7 +6535,7 @@ bool DebugAction::HandleUpdownspace(Event& event, Player* requester, const std::
 #ifndef MANGOSBOT_TWO
     bool combinedHitUp = bot->GetMap()->GetHitPosition(botX, botY, startZ, destX_up, destY_up, destZ_up, 0);
 #else
-    bool combinedHitUp = bot->GetMap()->GetHitPosition(botX, botY, startZ, destX_up, destY_up, destZ_up, 0, 0);
+    bool combinedHitUp = bot->GetMap()->GetHitPosition(botX, botY, startZ, destX_up, destY_up, destZ_up, bot->GetPhaseMask(), 0);
 #endif
 
     if (vmapHitUp)
@@ -6466,7 +6652,7 @@ bool DebugAction::HandleHeightForLos(Event& event, Player* requester, const std:
     out << "Bot: (" << botPos.print() << ")\n";
     out << "Master: (" << masterPos.print() << ")\n";
 
-    bool initialLos = botPos.IsInLineOfSight(masterPos, 1.5f);
+    bool initialLos = botPos.IsInLineOfSight(masterPos, 1.5f, UnitPhaseMask(bot));
     out << "Initial LoS (1.5f offset): " << (initialLos ? "YES" : "NO") << "\n";
 
     if (initialLos)
@@ -6484,7 +6670,7 @@ bool DebugAction::HandleHeightForLos(Event& event, Player* requester, const std:
     out << "Searching for bot height...\n";
     for (float botHeight = 0.0f; botHeight <= maxHeight; botHeight += heightStep)
     {
-        bool los = botPos.IsInLineOfSight(masterPos, botHeight);
+        bool los = botPos.IsInLineOfSight(masterPos, botHeight, UnitPhaseMask(bot));
         if (los)
         {
             out << "Found LoS with bot +" << botHeight;

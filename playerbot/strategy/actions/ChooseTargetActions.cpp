@@ -15,12 +15,19 @@ bool DpsAssistAction::isUseful()
     if (bot->HasAura(23333) || bot->HasAura(23335) || bot->HasAura(34976))
         return false;
 
-    // Do not admit an assist action for a stale selection. This avoids repeatedly
-    // asking AttackAction to reject targets retained across death, map changes or
-    // group target switches.
     Unit* target = GetTarget();
-    return target && target->IsInWorld() && target->GetMapId() == bot->GetMapId() &&
-        !sServerFacade.UnitIsDead(target) && !sServerFacade.IsFriendlyTo(bot, target);
+
+    if (!target || !target->IsInWorld() || !bot->IsInMap(target) ||
+        sServerFacade.UnitIsDead(target) || sServerFacade.IsFriendlyTo(bot, target))
+        return false;
+
+    if (AI_VALUE(ObjectGuid, "rti target") == target->GetObjectGuid())
+        return true;
+
+    if (ai->IsStuckDroppedTarget(target->GetObjectGuid()) && sServerFacade.GetDistance2d(bot, target) > ai->GetRange("spell"))
+        return false;
+
+    return true;
 }
 
 bool AttackAnythingAction::isUseful() 

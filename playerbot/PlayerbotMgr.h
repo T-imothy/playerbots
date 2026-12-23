@@ -6,6 +6,8 @@
 #include "Entities/ObjectGuid.h"
 #include "Database/DatabaseEnv.h"
 #include "Globals/SharedDefines.h"
+#include <atomic>
+#include <memory>
 
 
 class WorldPacket;
@@ -16,6 +18,14 @@ class Item;
 
 typedef std::map<uint32, Player*> PlayerBotMap;
 typedef std::map<std::string, std::set<std::string> > PlayerBotErrorMap;
+
+struct BotCreateResult
+{
+    std::atomic<bool> done{ false };
+    std::atomic<bool> cancelled{ false };
+    ObjectGuid guid;
+    std::list<std::string> messages;
+};
 
 class PlayerbotHolder : public PlayerbotAIBase
 {
@@ -51,12 +61,16 @@ public:
     static std::unordered_map<std::string, std::string> GetCommandTexts();
 
     void CreateBot(Player* master, const std::string param, std::list<std::string>& messages, ObjectGuid& guid);
+    void CreateBotDeferred(uint32 masterGuidLow, const std::string& param, std::shared_ptr<BotCreateResult> result);
+    void HandleGroupDeferred(uint32 masterGuidLow, const std::string& param, std::shared_ptr<BotCreateResult> result);
     bool DeleteBot(ObjectGuid guid, bool allowInstant = true);
+    void DeleteBotDeferred(ObjectGuid guid, bool allowInstant = true);
 #ifdef GenerateBotTests
     void DepositTestResult(const std::string& testName, const std::string& result);
 #endif
 
     std::list<std::string> HandleGroup(Player* master, const std::string param, AccountTypes security);
+    void SetChargeBotAddCost(bool charge) { chargeBotAddCost = charge; }
 protected:
     virtual void OnBotLoginInternal(Player * const bot) = 0;
     virtual void OnBotDeleted(uint32 botGuid, uint32 accountId);
@@ -85,6 +99,7 @@ private:
 #ifdef GenerateBotTests
     std::list<std::string> HandleRunTest(Player* master, const std::string param, AccountTypes security);
 
+protected:
     struct PendingTest
     {
         std::string testName;
@@ -97,6 +112,10 @@ private:
         time_t started = 0;
     };
 
+    uint32 GetUnfinishedTestCount();
+    std::vector<PendingTest> TakeTestResultsSince(size_t& seen);
+
+private:
     void UpdatePendingTests(uint32 elapsed);
     void QueueWatchReport();
     std::mutex testResultsMutex;
@@ -135,6 +154,21 @@ private:
     std::string HandleBotLevelUp(Player* bot, Player* master, const std::string param);
     std::string HandleBotRefresh(Player* bot, Player* master, const std::string param);
     std::string HandleBotRandom(Player* bot, Player* master, const std::string param);
+
+    struct PendingBotAddCharge
+    {
+        ObjectGuid payer;
+        uint32 cost;
+        time_t requested;
+    };
+
+    static constexpr time_t botAddChargeTimeout = 300;
+
+    void PurgeExpiredBotAddCharges(time_t now);
+    bool ReserveBotAddCost(Player* master, uint32 botGuid, std::string& error);
+
+    bool chargeBotAddCost = false;
+    std::map<uint32, PendingBotAddCharge> pendingBotAddCharges;
 
     PlayerBotMap playerBots;
     std::map<std::string, HolderCommandHandler> m_holderHandlers;

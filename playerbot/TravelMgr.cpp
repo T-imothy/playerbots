@@ -874,8 +874,24 @@ TravelTarget::TravelTarget(PlayerbotAI* ai) : AiObject(ai)
 }
 
 void TravelTarget::SetTarget(TravelDestination* tDestination1, WorldPosition* wPosition1) {
-    if (dynamic_cast<TemporaryTravelDestination*>(tDestination) && tDestination1 != tDestination)
-        delete tDestination;
+    //A temporary destination lives until the last target using it moves on: group members copy the pointer.
+    std::shared_ptr<TemporaryTravelDestination> ownership;
+    if (TemporaryTravelDestination* temporary = dynamic_cast<TemporaryTravelDestination*>(tDestination1))
+        ownership = temporary->weak_from_this().lock();
+
+    SetTargetOwned(tDestination1, wPosition1, std::move(ownership));
+}
+
+void TravelTarget::SetTarget(std::shared_ptr<TemporaryTravelDestination> temporary) {
+    TemporaryTravelDestination* destination = temporary.get();
+    WorldPosition* position = temporary ? temporary->GetPosition() : nullptr;
+
+    SetTargetOwned(destination, position, std::move(temporary));
+}
+
+void TravelTarget::SetTargetOwned(TravelDestination* tDestination1, WorldPosition* wPosition1, std::shared_ptr<TemporaryTravelDestination> ownership) {
+    std::shared_ptr<TemporaryTravelDestination> previous = std::move(ownedDestination);
+    ownedDestination = std::move(ownership);
 
     wPosition = wPosition1;
     tDestination = tDestination1;
@@ -1499,14 +1515,18 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
 
     sPlayerbotAIConfig.openLog("unload_grid.csv", "w");
     sPlayerbotAIConfig.openLog("unload_obj.csv", "w");
-    sPlayerbotAIConfig.openLog("bot_events.csv", "w");
-    sPlayerbotAIConfig.openLog("bot_heartbeat.csv", "w");
-    sPlayerbotAIConfig.openLog("bot_reactions.csv", "w");
-    sPlayerbotAIConfig.openLog("travel_map.csv", "w");
-    sPlayerbotAIConfig.openLog("quest_map.csv", "w");
-    sPlayerbotAIConfig.openLog("activity_pid.csv", "w");
-    sPlayerbotAIConfig.openLog("deaths.csv", "w");
-    sPlayerbotAIConfig.openLog("player_paths.csv", "w");
+    sPlayerbotAIConfig.openBootLog("bot_events.csv");
+    sPlayerbotAIConfig.openBootLog("bot_heartbeat.csv");
+    sPlayerbotAIConfig.openBootLog("bot_reactions.csv");
+    sPlayerbotAIConfig.openBootLog("travel_map.csv");
+    sPlayerbotAIConfig.openBootLog("activity_pid.csv");
+    sPlayerbotAIConfig.openBootLog("deaths.csv");
+    sPlayerbotAIConfig.openBootLog("player_paths.csv");
+    if (sPlayerbotAIConfig.logArchiveOnBoot)
+        sPlayerbotAIConfig.openBootLog("bot_states.csv");
+    sPlayerbotAIConfig.openBootLog("bot_positions.csv", "ts,epoch,guid,name,isBot,mapId,instanceId,x,y,z,guidLow,wmoRootId,wmoGroupId,o,zoneId,areaId,level,hpPct,powerPct,flags,leaderGuid,money");
+    sPlayerbotAIConfig.openBootLog("bot_transport.csv", "ts,epoch,bot,guid,state,event,reason,mode,transportEntry,transportGuid,transportMapId,mapId,wx,wy,wz,lx,ly,lz,tx,ty,tz,tSpeed,tPathProgress,isPassenger,hasTransport,geomOnTrans,distToDock,distToExit");
+    sPlayerbotAIConfig.openBootLog("bot_test_runs.csv", "ts,epoch,kind,guid,name,test,verdict,elapsedMs,mapId,instanceId,x,y,z,guidLow,msg,lastAction,travelTarget");
     sPlayerbotAIConfig.openLog("travel_destinations.csv", "w");
     sPlayerbotAIConfig.openLog("deadzone.csv", "w"); 
     std::string logsDir = sConfig.GetStringDefault("LogsDir");
@@ -1558,7 +1578,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
         out << "totalavarageGearScore,";
         out << "avarageGearScore";
 
-        sPlayerbotAIConfig.log("activity_pid.csv", out.str().c_str());
+        sPlayerbotAIConfig.logRaw("activity_pid.csv", out.str());
     }
 
     sLog.outString("Loading travel nodes.");
@@ -1602,7 +1622,70 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             out << mapId << "," << offset.getX() << "," << offset.getY() << "\n";
         }
 
-        sPlayerbotAIConfig.log("map_offsets.csv", out.str().c_str());
+        sPlayerbotAIConfig.logRaw("map_offsets.csv", out.str());
+    }
+
+    if (sPlayerbotAIConfig.hasLog("livemap_manifest.json"))
+    {
+        std::vector<uint32> mapIds = { 0, 1, 530, 571 };
+        for (auto& node : sTravelNodeMap.getNodes())
+            if (std::find(mapIds.begin(), mapIds.end(), node->getMapId()) == mapIds.end())
+                mapIds.push_back(node->getMapId());
+
+        time_t now = time(nullptr);
+        tm localTm = *localtime(&now);
+        tm utcTm = *gmtime(&now);
+        utcTm.tm_isdst = localTm.tm_isdst;
+        int32 utcOffsetMin = int32(difftime(mktime(&localTm), mktime(&utcTm)) / 60);
+
+#ifdef MANGOSBOT_ZERO
+        std::string core = "vanilla";
+#elif defined(MANGOSBOT_ONE)
+        std::string core = "tbc";
+#else
+        std::string core = "wotlk";
+#endif
+#ifdef GenerateBotTests
+        bool testBuild = true;
+#else
+        bool testBuild = false;
+#endif
+
+        std::ostringstream out;
+        out << "{\n";
+        out << "  \"contract\": 1,\n";
+        out << "  \"core\": \"" << core << "\",\n";
+        out << "  \"bootStamp\": \"" << sPlayerbotAIConfig.GetBootStamp() << "\",\n";
+        out << "  \"bootEpoch\": " << now << ",\n";
+        out << "  \"utcOffsetMin\": " << utcOffsetMin << ",\n";
+        out << "  \"timestampsAreLocal\": true,\n";
+        out << "  \"maxLevel\": " << sWorld.getConfig(CONFIG_UINT32_MAX_PLAYER_LEVEL) << ",\n";
+        out << "  \"testBuild\": " << (testBuild ? "true" : "false") << ",\n";
+        out << "  \"logArchiveOnBoot\": " << (sPlayerbotAIConfig.logArchiveOnBoot ? "true" : "false") << ",\n";
+        out << "  \"logArchiveKeepBoots\": " << sPlayerbotAIConfig.logArchiveKeepBoots << ",\n";
+        out << "  \"liveMapSampleSec\": " << sPlayerbotAIConfig.liveMapSampleSec << ",\n";
+        out << "  \"appendedLocationColumns\": [\"mapId\", \"instanceId\", \"x\", \"y\", \"z\", \"guidLow\"],\n";
+        out << "  \"appendedLocationStreams\": {\"bot_events.csv\": 9, \"bot_states.csv\": 8, \"bot_heartbeat.csv\": 7},\n";
+        out << "  \"heartbeatWmoColumns\": [\"wmoRootId\", \"wmoGroupId\"],\n";
+        out << "  \"mapOffsets\": [";
+        out << std::fixed << std::setprecision(4);
+        for (size_t i = 0; i < mapIds.size(); ++i)
+        {
+            WorldPosition offset = sTravelNodeMap.getMapOffset(mapIds[i]);
+            out << (i ? ", " : "") << "{\"mapId\": " << mapIds[i] << ", \"offX\": " << offset.getX() << ", \"offY\": " << offset.getY() << "}";
+        }
+        out << "],\n";
+        out << "  \"allowedLogFiles\": [";
+        bool first = true;
+        for (auto& name : sPlayerbotAIConfig.allowedLogFiles)
+        {
+            out << (first ? "" : ", ") << "\"" << name << "\"";
+            first = false;
+        }
+        out << "]\n}";
+
+        sPlayerbotAIConfig.openBootLog("livemap_manifest.json");
+        sPlayerbotAIConfig.logRaw("livemap_manifest.json", out.str());
     }
 
     //Creature/gos/zone export.
@@ -1634,7 +1717,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             out << point.getAreaName() << ",";
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("creatures.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("creatures.csv", out.str());
         }
     }
 
@@ -1681,7 +1764,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos,out,1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const ironforgeAreaSouthLimit[] = {
                 -7491.33f,  3093.74f,
@@ -1715,7 +1798,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const stormwindAreaNorthLimit[] = {
                  -8004.25f,  3714.11f,
@@ -1754,7 +1837,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const stormwindAreaSouthLimit[] = {
                  -8725.337891f,  3535.624023f,
@@ -1797,7 +1880,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
             
             mapId = 1;
 
@@ -1826,7 +1909,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
        
             static float const northMiddleLimit[] = {
                   -2280.00f,  4054.00f,
@@ -1882,7 +1965,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const durotarSouthLimit[] = {
                     2755.00f, -3766.00f,
@@ -1926,7 +2009,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const valleyoftrialsSouthLimit[] = {
                     -324.00f, -3869.00f,
@@ -1956,7 +2039,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const middleToSouthLimit[] = {
                         -2402.01f,      4255.70f,
@@ -1993,7 +2076,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const orgrimmarSouthLimit[] = {
                     2132.5076f, -3912.2478f,
@@ -2032,7 +2115,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const feralasThousandNeedlesSouthLimit[] = {
                     -6495.4995f, -4711.981f,
@@ -2075,7 +2158,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             mapId = 530;
 
@@ -2103,7 +2186,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const HellfireZangarSouthLimit[] = {
 
@@ -2137,7 +2220,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
 
             static float const BladeEdgeNetherSouthLimit[] = {
             2074.6831f,  8216.6113f,
@@ -2166,7 +2249,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             WorldPosition().printWKT(pos, out, 1);
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("vmangoslines.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("vmangoslines.csv", out.str());
     }
 
     if (sPlayerbotAIConfig.hasLog("gos.csv"))
@@ -2193,7 +2276,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             out << point.getAreaName() << ",";
             out << std::fixed;
 
-            sPlayerbotAIConfig.log("gos.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("gos.csv", out.str());
         }
     }
 
@@ -2256,7 +2339,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
             else
                 out << std::to_string(-1);
 
-            sPlayerbotAIConfig.log("zones.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("zones.csv", out.str());
         }
     }    
 
@@ -2288,7 +2371,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
                     destination->printWKT(out, false);
                     out.seekp(-1, out.cur);
                     out << ")\"";
-                    sPlayerbotAIConfig.log("travel_destinations.csv", out.str().c_str());
+                    sPlayerbotAIConfig.logRaw("travel_destinations.csv", out.str());
                 }
             }
         }
@@ -2635,32 +2718,50 @@ WorldPosition* TravelMgr::GetFishSpot(WorldPosition start, bool onlyNearestGrid)
 
 DestinationList TravelMgr::GetDestinations(const PlayerTravelInfo& info, uint32 purposeFlag, const std::vector<int32>& entries, bool onlyPossible, float maxDistance) const
 {
-    WorldPosition center = info.GetPosition();
+    const WorldPosition& center = info.GetPosition();
     DestinationList retDests;
 
-    for (auto& [purpose, entryDests] : destinationMap)
+    auto appendDestinations = [&](const DestinationList& destinations)
     {
-
-        if (purposeFlag != (uint32)TravelDestinationPurpose::None && !((uint32)purpose & (uint32)purposeFlag))
-            continue;
-
-        for (auto& [destEntry, dests] : entryDests)
-        {
-            if (entries.size() && std::find(entries.begin(), entries.end(), destEntry) == entries.end())
-                continue;
-
-            for (auto& dest : dests)
+        for (TravelDestination* dest : destinations)
             {
                 if (onlyPossible && !dest->IsPossible(info))
                     continue;
 
-                if (maxDistance > 0 && dest->DistanceTo(center) > maxDistance)
-                    continue;
-
-                if (dest->DistanceTo(center) == FLT_MAX) //Do not return destinations on maps you can't path to.
+            float distance = dest->DistanceTo(center);
+            if (distance == FLT_MAX || (maxDistance > 0 && distance > maxDistance))
                     continue;
                 
                 retDests.push_back(dest);
+            }
+    };
+
+    std::vector<int32> uniqueEntries;
+    if (entries.size() > 1)
+    {
+        uniqueEntries = entries;
+        std::sort(uniqueEntries.begin(), uniqueEntries.end());
+        uniqueEntries.erase(std::unique(uniqueEntries.begin(), uniqueEntries.end()), uniqueEntries.end());
+    }
+
+    const auto& requestedEntries = entries.size() > 1 ? uniqueEntries : entries;
+    for (const auto& [purpose, entryDests] : destinationMap)
+    {
+        if (purposeFlag != (uint32)TravelDestinationPurpose::None && !((uint32)purpose & (uint32)purposeFlag))
+            continue;
+
+        if (requestedEntries.empty())
+        {
+            for (const auto& entry : entryDests)
+                appendDestinations(entry.second);
+        }
+        else
+        {
+            for (int32 entry : requestedEntries)
+            {
+                auto destinations = entryDests.find(entry);
+                if (destinations != entryDests.end())
+                    appendDestinations(destinations->second);
             }
         }
     }
@@ -2731,32 +2832,29 @@ PartitionedTravelList TravelMgr::GetPartitions(const WorldPosition& center, cons
 
     for (auto& dest : destinations)
     {
-        TravelPoint point(dest, sTravelMgr.nullWorldPosition, 0.0f);
-
         std::pair<uint32, std::vector<WorldPosition*>> pointRange = dest->GetClosestPartition(center, distancePartitions);
 
         if (!pointRange.first)
             continue;
 
-        MANGOS_ASSERT(pointRange.second.size());
-        std::vector<WorldPosition*> points = pointRange.second;
+        auto& points = pointRange.second;
+        MANGOS_ASSERT(!points.empty());
         std::shuffle(points.begin(), points.end(), std::default_random_engine(seed));
 
-        for (auto& position : points)
+        for (auto it = points.rbegin(); it != points.rend(); ++it)
         {
+            WorldPosition* position = *it;
             if (!IsLocationLevelValid(*position, info))
                 continue;
 
             float distance = position->distance(center);
-
             if (distance > maxDistance)
                 continue;
             
-            point = TravelPoint(dest, position, distance);
+            if (distance > 0.0f)
+                pointMap[pointRange.first].emplace_back(dest, position, distance);
+            break;
         }
-
-        if (std::get<2>(point) > 0)
-            pointMap[pointRange.first].push_back(point);
     }
 
     sTravelMgr.GetPartitionsLock(false);

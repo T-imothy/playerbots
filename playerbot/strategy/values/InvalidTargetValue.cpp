@@ -8,6 +8,7 @@
 #include "playerbot/strategy/actions/BlackwingLairDungeonActions.h"
 #include "playerbot/strategy/actions/ClassicRaidActions.h"
 #include "PossibleAttackTargetsValue.h"
+#include "PossibleTargetsValue.h"
 #include "EnemyPlayerValue.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
@@ -35,6 +36,12 @@ bool InvalidTargetValue::Calculate()
         if (target->GetObjectGuid() != bot->GetSelectionGuid())
         {
             return RaidLabMovementResult(bot, "invalid_target:selection", target->GetEntry(), true);
+        }
+
+        // Lose the selection when the target vanishes in stealth/invisibility
+        if (PossibleTargetsValue::IsHiddenFrom(target, bot))
+        {
+            return true;
         }
     }
 

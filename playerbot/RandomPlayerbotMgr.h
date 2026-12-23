@@ -11,6 +11,7 @@
 #include <set>
 #include <unordered_set>
 #include <vector>
+#include <mutex>
 
 class WorldPacket;
 class Player;
@@ -73,6 +74,7 @@ class RandomPlayerbotMgr : public PlayerbotHolder
 private:
         void ScaleBotActivity();
         void LogPlayerLocation();
+        void LogLiveMapPositions();
         void DelayedFacingFix();
         void LoginFreeBots();
 public:
@@ -196,6 +198,14 @@ public:
         time_t PlayersCheckTimer;
         time_t EventTimeSyncTimer;
         time_t OfflineGroupBotsTimer;
+#ifdef GenerateBotTests
+        time_t AutoTestTimer = 0;
+        size_t AutoTestSmokeCursor = 0;
+        size_t AutoTestResultsSeen = 0;
+        std::vector<std::string> AutoTestRetry;
+        std::vector<std::string> AutoTestRetried;
+        void AutoTestTick();
+#endif
         uint32 AddRandomBots();
         bool ProcessBot(uint32 bot);
         void ScheduleRandomize(uint32 bot, uint32 time);
@@ -291,6 +301,7 @@ public:
         std::map<uint32, std::map<std::string, CachedEvent> > eventCache;
         std::unordered_set<uint32> loadedEventBots;
         std::unordered_map<uint32, time_t> pendingBotLogins;
+        mutable std::recursive_mutex eventCacheLock;
         BarGoLink* loginProgressBar;
         std::vector<uint32> currentBots;
         size_t processBotCursor = 0;

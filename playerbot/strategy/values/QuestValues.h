@@ -112,7 +112,7 @@ namespace ai
         NeedForQuestValue(PlayerbotAI* ai) : BoolCalculatedValue(ai, "need for quest", 5), Qualified() {}
         virtual bool Calculate() override;
     };
-    
+
     //Free quest log slots
     class FreeQuestLogSlotValue : public Uint8CalculatedValue
     {
@@ -208,6 +208,8 @@ namespace ai
     public:
         NeedQuestObjectiveValue(PlayerbotAI* ai) : BoolCalculatedValue(ai, "need quest objective"), Qualified() {}
         static bool CanGetItemSomewhere(const uint32 itemId, const uint32 reqCount, Player* bot);
+        static bool IsNeeded(PlayerbotAI* ai, uint32 questId, uint32 objective, int32 entry);
+        static bool HasIncompleteObjective(PlayerbotAI* ai);
         virtual bool Calculate() override;
     };
 
@@ -215,8 +217,26 @@ namespace ai
     class CanUseItemOn : public BoolCalculatedValue, public Qualified
     {
     public:
+        struct ItemUse
+        {
+            Item* item = nullptr;
+            Unit* unit = nullptr;
+            GameObject* gameObject = nullptr;
+        };
+
         CanUseItemOn(PlayerbotAI* ai) : BoolCalculatedValue(ai, "can use item on"), Qualified() {}
+        static bool IsQuestItemForEntry(PlayerbotAI* ai, uint32 itemId, int32 entry);
+        static std::list<Item*> GetQuestSourceItems(PlayerbotAI* ai);
+        static bool HasQuestItemForEntry(PlayerbotAI* ai, int32 entry);
+        static float GetScriptTargetRadius(SpellEntry const* spellInfo, Map* map);
+        static ItemUse GetQuestItemUse(PlayerbotAI* ai);
         virtual bool Calculate() override;
+    };
+
+    class QuestItemUsedTargetsValue : public ManualSetValue<std::map<ObjectGuid, time_t>>
+    {
+    public:
+        QuestItemUsedTargetsValue(PlayerbotAI* ai) : ManualSetValue<std::map<ObjectGuid, time_t>>(ai, {}, "quest item used targets") {}
     };
 
     // quest reward

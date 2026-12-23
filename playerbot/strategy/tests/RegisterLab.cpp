@@ -193,6 +193,58 @@ void TestRegistry::RegisterLabStayGuardTests()
             "observe"
         });
     }
+
+    RegisterTest("lab_stealth_target_dropped", {
+        "# A target that turns stealthy beyond detection range must be dropped, even mid-fight",
+        "monitor not on map 34 => abort \"Bot left the lab map\"",
+        "monitor bot dead => abort \"Bot died on the stealth anchor\"",
+        "require bot is level=80",
+        "nc -rpg,-travel,-follow,-wander,-guard,-stay,+passive",
+        "co +passive",
+        "teleport lab_stockade_center",
+        "wait 15",
+        "clear mobs radius=1500",
+        "spawn mob 16422 dist=4 toward lab_stockade_far aggro level=1",
+        "wait 2",
+        "spawn mob 16422 dist=55 toward lab_stockade_far",
+        "stealth focus require held",
+        "monitor target lost => pass \"Bot dropped a target it can no longer see\"",
+        "monitor time > 60 => fail \"Bot kept a hidden target, or never held it - see the stealth command line in the log\"",
+        "observe"
+    });
+
+    RegisterTest("lab_stealth_never_acquired", {
+        "# A creature hidden before the bot's next tick must never become a valid target",
+        "monitor not on map 34 => abort \"Bot left the lab map\"",
+        "monitor bot dead => abort \"Bot died on the stealth anchor\"",
+        "require bot is level=80",
+        "nc -rpg,-travel,-follow,-wander,-guard,-stay,+passive",
+        "co +passive",
+        "teleport lab_stockade_center",
+        "wait 15",
+        "clear mobs radius=1500",
+        "spawn mob 16422 dist=4 toward lab_stockade_far aggro level=1",
+        "wait 2",
+        "spawn mob 16422 dist=55 toward lab_stockade_far stealth=22766",
+        "monitor target held => fail \"Bot targeted a creature it cannot see\"",
+        "monitor time > 15 => pass \"Bot never targeted the hidden creature for 15 s\"",
+        "observe"
+    });
+
+    RegisterTest("lab_stealth_attacking_mob_targetable", {
+        "# Engine rule checked the other way: a stealthed creature that is attacking the bot stays visible",
+        "monitor not on map 34 => abort \"Bot left the lab map\"",
+        "monitor bot dead => abort \"Bot died on the stealth anchor\"",
+        "require bot is level=80",
+        "nc -rpg,-travel,-follow,-wander,-guard,-stay",
+        "teleport lab_stockade_center",
+        "wait 15",
+        "clear mobs radius=1500",
+        std::string("spawn mob 16422 dist=4 toward lab_stockade_far select"),
+        std::string("pull focus stealth=22766 require visible"),
+        "monitor time > 15 => pass \"Engine keeps an attacked stealthed unit targetable (the real gate is the pull focus require visible check, see the log line)\"",
+        "observe"
+    });
 }
 
 void TestRegistry::RegisterLabLootTests()
@@ -401,6 +453,94 @@ void TestRegistry::RegisterFleeTests()
         std::string("spawn mob ") + std::to_string(DUMMY_ENTRY) + " dist=10 toward lab_stockade_far aggro",
         std::string("spawn mob ") + std::to_string(DUMMY_ENTRY) + " dist=14 toward lab_stockade_far aggro",
         std::string("spawn mob ") + std::to_string(DUMMY_ENTRY) + " dist=18 toward lab_stockade_far aggro",
+        "observe"
+    });
+}
+
+void TestRegistry::RegisterTankTargetTests()
+{
+    RegisterTest("lab_tank_target_loose_mob", {
+        "# #427 tank target guard: with one mob on the tank and one on a group member, the tank's 'tank target'",
+        "# value must name the mob that is on the group member. The monitor latches the first tick the value",
+        "# names a creature whose victim is another player - the pick is transient by design (the mob stops",
+        "# being loose the moment the tank attacks it), so a per-tick check would be a flake.",
+        "# Two spawned dummies: 'aggro' puts one on the host, 'aggro group' puts the other on a party member",
+        "# (deterministic, instead of hoping the group's dps steals threat from a passive host).",
+        "# Note: a single-tank fight cannot separate the new tier order from the old lowest-threat rule (a",
+        "# loose mob is almost always also the lowest-threat one) - this guards the peel behaviour itself,",
+        "# not the act of switching implementations.",
+        "monitor not on map 1 => abort \"Bot left the lab map\"",
+        "monitor bot dead => abort \"Bot died during the tank-target probe\"",
+        "monitor tank target loose => pass \"Tank target picked a mob that was attacking a group member\"",
+        "monitor time > 300 => fail \"Tank target never left the bot's own target for a loose mob in 5 min\"",
+        "require bot is level=80 class=1 faction=alliance",
+        "nc -rpg,-travel,+stay",
+        "gm off",
+        "teleport lab_flee_center",
+        "wait 30",
+        "clear mobs radius=1500",
+        "accept quest 2139",
+        "spawn level=80 temporary=1 login=1",
+        "form",
+        "teleport group",
+        "wait 5",
+        "form",
+        std::string("spawn mob ") + std::to_string(DUMMY_ENTRY) + " dist=6 toward lab_flee_far aggro level=80",
+        std::string("spawn mob ") + std::to_string(DUMMY_ENTRY) + " dist=12 toward lab_flee_far aggro level=80",
+        std::string("spawn mob ") + std::to_string(DUMMY_ENTRY) + " dist=8 toward lab_flee_far aggro group level=80",
+        std::string("spawn mob ") + std::to_string(DUMMY_ENTRY) + " dist=14 toward lab_flee_far aggro group level=80",
+        "observe"
+    });
+}
+
+void TestRegistry::RegisterGeddonTests()
+{
+    RegisterNamedLocation("lab_mc_geddon_spot",
+        GuidPosition(ObjectGuid(), WorldPosition(409, 747.55f, -981.68f, -178.40f)));
+    RegisterNamedLocation("lab_mc_geddon_far",
+        GuidPosition(ObjectGuid(), WorldPosition(409, 787.55f, -981.68f, -178.40f)));
+
+    RegisterTest("lab_mc_geddon_inferno", {
+        "gm visible on",
+        "gm on",
+        "monitor not on map 409 => abort \"Bot left Molten Core\"",
+        "monitor bot dead => abort \"Bot died\"",
+        "monitor mob distance > 20 => pass \"Bot left Inferno range\"",
+        "monitor time > 120 => fail \"Bot stayed within Inferno range\"",
+        "require bot is level=60 class=warrior gear=best",
+        "nc -rpg,+stay",
+        "teleport lab_mc_geddon_spot",
+        "wait 5",
+        "clear mobs radius=200",
+        "nc -rpg,+stay",
+        "gm off",
+        "spawn mob 6788 dist=1 toward lab_mc_geddon_far aggro level=60",
+        "spawn mob 12056 dist=8 toward lab_mc_geddon_far level=60",
+        "stealth spell=19695",
+        "observe"
+    });
+
+    RegisterTest("lab_mc_geddon_living_bomb", {
+        "gm visible on",
+        "gm on",
+        "monitor not on map 409 => abort \"Bot left Molten Core\"",
+        "monitor bot dead => abort \"Bot died\"",
+        "monitor group distance > 18 => pass \"Bomb carrier left the raid\"",
+        "monitor time > 120 => fail \"Bomb carrier stayed within 18 yd of the raid\"",
+        "require bot is level=60 class=warrior gear=best",
+        "mgroup size=2 gear=best",
+        "wait group 2 180",
+        "raid",
+        "nc -rpg,+stay",
+        "teleport lab_mc_geddon_spot",
+        "teleport group expect=2",
+        "wait 5",
+        "clear mobs radius=200",
+        "nc -rpg,+stay",
+        "gm off",
+        "spawn mob 6788 dist=10 toward lab_mc_geddon_far aggro group level=60",
+        "spawn mob 6788 dist=12 toward lab_mc_geddon_far aggro level=60",
+        "stealth self spell=20475",
         "observe"
     });
 }

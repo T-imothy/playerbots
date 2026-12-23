@@ -1,99 +1,74 @@
 
 #include "playerbot/playerbot.h"
-#include "Action.h"
 #include "Queue.h"
-
 #include "playerbot/PlayerbotAIConfig.h"
+#include <algorithm>
+
 using namespace ai;
 
-
-void Queue::Push(ActionBasket *action)
+void Queue::Push(ActionNode* action, float relevance, bool skipPrerequisites, const Event& event)
 {
-    if (action)
+    std::unique_ptr<ActionNode> node(action);
+    if (!node)
+        return;
+
+    for (const auto& basket : actions)
     {
-        const std::string actionName = action->getAction()->getName();
-        auto existing = actionsByName.find(actionName);
-        if (existing != actionsByName.end())
+        if (node->getName() != basket->getAction()->getName())
+            continue;
+
+        if (relevance > basket->getRelevance())
         {
-            ActionBasket* basket = existing->second->second;
-            if (basket->getRelevance() < action->getRelevance())
-            {
-                actions.erase(existing->second);
-                basket->setRelevance(action->getRelevance());
-                basket->setEvent(action->getEvent());
-                existing->second = actions.emplace(basket->getRelevance(), basket);
-            }
-
-            ActionNode *actionNode = action->getAction();
-            if (actionNode)
-                delete actionNode;
-            delete action;
-            return;
+            basket->setRelevance(relevance);
+            basket->setEvent(event);
         }
-
-        auto inserted = actions.emplace(action->getRelevance(), action);
-        actionsByName.emplace(actionName, inserted);
+        return;
     }
+
+    actions.push_back(std::make_unique<ActionBasket>(std::move(node), relevance, skipPrerequisites, event));
 }
 
-ActionNode* Queue::Pop(ActionBasket* action)
+ActionNode* Queue::Pop(ActionBasket* selection)
 {
-    ActionBasket* selection = action;
-    RelevanceQueue::iterator selectionIterator = actions.end();
-    if (selection == nullptr)
-    {
-        if (!actions.empty())
-            selectionIterator = actions.begin();
-    }
-    else
-    {
-        auto existing = actionsByName.find(selection->getAction()->getName());
-        if (existing != actionsByName.end() && existing->second->second == selection)
-            selectionIterator = existing->second;
-    }
+    auto const iter = std::find_if(actions.begin(), actions.end(),
+        [selection](const auto& basket) { return basket.get() == selection; });
+    if (iter == actions.end())
+        return nullptr;
 
-    if (selectionIterator != actions.end())
-    {
-        selection = selectionIterator->second;
-        ActionNode* action = selection->getAction();
-        actionsByName.erase(action->getName());
-        actions.erase(selectionIterator);
-        delete selection;
-        return action;
-    }
-
-    return nullptr;
+    ActionNode* action = (*iter)->releaseAction();
+    actions.erase(iter);
+    return action;
 }
 
-ActionBasket* Queue::Peek()
+ActionBasket* Queue::Peek() const
 {
-    return actions.empty() ? nullptr : actions.begin()->second;
-}
-
-int Queue::Size()
-{
-    return static_cast<int>(actions.size());
+    float max = -400;
+    ActionBasket* selection = nullptr;
+    for (const auto& basket : actions)
+    {
+        if (basket->getRelevance() > max)
+        {
+            max = basket->getRelevance();
+            selection = basket.get();
+        }
+    }
+    return selection;
 }
 
 void Queue::RemoveExpired()
 {
-    for (auto iter = actions.begin(); iter != actions.end();)
-    {
-        ActionBasket* basket = iter->second;
-        if (!sPlayerbotAIConfig.expireActionTime || !basket->isExpired(sPlayerbotAIConfig.expireActionTime / 1000))
-        {
-            ++iter;
-            continue;
-        }
+    auto const expireTime = sPlayerbotAIConfig.expireActionTime;
+    if (!expireTime || actions.empty())
+        return;
 
-        ActionNode* action = basket->getAction();
-        actionsByName.erase(action->getName());
-        iter = actions.erase(iter);
-        if (action)
-        {
-            sLog.outDebug("Action %s is expired", action->getName().c_str());
-            delete action;
-        }
-        delete basket;
-    }
+    time_t const now = time(nullptr);
+    auto const expired = std::remove_if(actions.begin(), actions.end(), [now, expireTime](const auto& basket)
+    {
+        if (!basket->isExpired(now, expireTime / 1000))
+            return false;
+
+        sLog.outDebug("Action %s is expired", basket->getAction()->getName().c_str());
+        return true;
+    });
+    actions.erase(expired, actions.end());
 }
