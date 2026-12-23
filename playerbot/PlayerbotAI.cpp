@@ -9985,14 +9985,6 @@ void PlayerbotAI::EnchantItemT(uint32 spellid, uint8 slot, Item* item)
         !((uint32(1) << pItem->GetProto()->SubClass) & uint32(spellInfo->EquippedItemSubClassMask))) ||
        (spellInfo->EquippedItemInventoryTypeMask &&
         !((uint32(1) << pItem->GetProto()->InventoryType) & uint32(spellInfo->EquippedItemInventoryTypeMask))))
-   {
-
-   if (spellInfo->EquippedItemSubClassMask &&
-       !((uint32(1) << pItem->GetProto()->SubClass) & uint32(spellInfo->EquippedItemSubClassMask)))
-      return;
-
-   if (spellInfo->EquippedItemInventoryTypeMask &&
-       !((uint32(1) << pItem->GetProto()->InventoryType) & uint32(spellInfo->EquippedItemInventoryTypeMask)))
       return;
 
 #ifdef MANGOSBOT_TWO

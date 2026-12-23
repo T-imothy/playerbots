@@ -188,11 +188,11 @@ for era,core in variants:
     update_map=block(maps,'void Map::Update(')
     idle=update_map.index('taskGroup.Wait("idle bot batch")')
     grid=update_map.index('taskGroup.Wait("grid objects")')
-    objects=update_map.index('object->Update(accumulatedDiff);') if era=='ZERO' else update_map.index('PerformObjectUpdate(t_diff, objToUpdate)')
+    objects=update_map.index('PerformObjectUpdate(t_diff, objToUpdate)')
     assert update_map.index('plr->UpdateAI(')<idle<grid<objects
-    if era!='ZERO':
-        object_loop=block(maps,'uint64 Map::PerformObjectUpdate(')
-        assert 'for (WorldObject* object : objToUpdate)' in object_loop and 'object->Update(accumulatedDiff);' in object_loop
+    object_loop=block(maps,'uint64 Map::PerformObjectUpdate(')
+    assert update_map.count('PerformObjectUpdate(t_diff, objToUpdate)')==1
+    assert 'for (WorldObject* object : objToUpdate)' in object_loop and 'object->Update(accumulatedDiff);' in object_loop
     for path,signature in (('GridNotifiers.cpp','void ObjectUpdater::Visit(GridRefManager<T>& m)'),
                            ('GridNotifiersImpl.h','inline void MaNGOS::ObjectUpdater::Visit(CreatureMapType& m)')):
         collector=block((core/'src/game/Grids'/path).read_text(),signature)
