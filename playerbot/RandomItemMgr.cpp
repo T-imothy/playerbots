@@ -1,3 +1,4 @@
+#include <chrono>
 
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAIConfig.h"
@@ -137,16 +138,33 @@ RandomItemMgr::RandomItemMgr()
 
 void RandomItemMgr::Init()
 {
+    auto stageBegin = std::chrono::steady_clock::now();
+    auto recordStage = [&](char const* phase)
+    {
+        auto const end = std::chrono::steady_clock::now();
+        sLog.outPerformance("BOT_CACHE_STARTUP stage=%s elapsed_ms=%u", phase,
+            uint32(std::chrono::duration_cast<std::chrono::milliseconds>(end - stageBegin).count()));
+        stageBegin = end;
+    };
     BuildItemInfoCache();
+    recordStage("BuildItemInfoCache");
     BuildEquipCache();
+    recordStage("BuildEquipCache");
     BuildAmmoCache();
+    recordStage("BuildAmmoCache");
     BuildPotionCache();
+    recordStage("BuildPotionCache");
     BuildFoodCache();
+    recordStage("BuildFoodCache");
     BuildTradeCache();
+    recordStage("BuildTradeCache");
     LoadRandomEnchantments();
+    recordStage("LoadRandomEnchantments");
     BuildRandomItemCache();
+    recordStage("BuildRandomItemCache");
 #ifdef MANGOSBOT_TWO
     BuildGlyphCache();
+    recordStage("BuildGlyphCache");
 #endif
     //BuildRarityCache();
 }
@@ -3619,6 +3637,15 @@ void RandomItemMgr::BuildPotionCache()
 
     sLog.outBasic("Building potion cache for %d levels", maxLevel);
 	int counter2 = 0;
+    // Preserve ID order and all per-level and spell predicates. This
+    // shortlist is local to the load and holds no pointers across reloads.
+    std::vector<uint32> candidates;
+    for (uint32 id = 0; id < sItemStorage.GetMaxEntry(); ++id)
+    {
+        auto const* item = sObjectMgr.GetItemPrototype(id);
+        if (item && item->Class == ITEM_CLASS_CONSUMABLE && item->Bonding == NO_BIND)
+            candidates.push_back(id);
+    }
     for (uint32 level = 1; level <= maxLevel; level+=10)
     {
         uint32 effects[] = { SPELL_EFFECT_HEAL, SPELL_EFFECT_ENERGIZE };
@@ -3626,7 +3653,7 @@ void RandomItemMgr::BuildPotionCache()
         {
             uint32 effect = effects[i];
 
-            for (uint32 itemId = 0; itemId < sItemStorage.GetMaxEntry(); ++itemId)
+            for (uint32 itemId : candidates)
             {
                 ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
                 if (!proto)
@@ -3693,6 +3720,15 @@ void RandomItemMgr::BuildFoodCache()
 
     sLog.outBasic("Building food cache for %d levels", maxLevel);
 	int counter3 = 0;
+    // Preserve ID order and all per-level and spell predicates. This
+    // shortlist is local to the load and holds no pointers across reloads.
+    std::vector<uint32> candidates;
+    for (uint32 id = 0; id < sItemStorage.GetMaxEntry(); ++id)
+    {
+        auto const* item = sObjectMgr.GetItemPrototype(id);
+        if (item && item->Class == ITEM_CLASS_CONSUMABLE && item->Bonding == NO_BIND)
+            candidates.push_back(id);
+    }
     for (uint32 level = 1; level <= maxLevel+1; level+=10)
     {
         uint32 categories[] = { 11, 59 };
@@ -3700,7 +3736,7 @@ void RandomItemMgr::BuildFoodCache()
         {
             uint32 category = categories[i];
 
-            for (uint32 itemId = 0; itemId < sItemStorage.GetMaxEntry(); ++itemId)
+            for (uint32 itemId : candidates)
             {
                 ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
                 if (!proto)
@@ -3851,9 +3887,18 @@ void RandomItemMgr::BuildTradeCache()
 
     sLog.outBasic("Building trade cache for %d levels", maxLevel);
 	int counter4 = 0;
+    // Preserve ID order and all per-level and spell predicates. This
+    // shortlist is local to the load and holds no pointers across reloads.
+    std::vector<uint32> candidates;
+    for (uint32 id = 0; id < sItemStorage.GetMaxEntry(); ++id)
+    {
+        auto const* item = sObjectMgr.GetItemPrototype(id);
+        if (item && item->Class == ITEM_CLASS_TRADE_GOODS && item->Bonding == NO_BIND)
+            candidates.push_back(id);
+    }
     for (uint32 level = 1; level <= maxLevel+1; level+=10)
     {
-        for (uint32 itemId = 0; itemId < sItemStorage.GetMaxEntry(); ++itemId)
+        for (uint32 itemId : candidates)
         {
             ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
             if (!proto)

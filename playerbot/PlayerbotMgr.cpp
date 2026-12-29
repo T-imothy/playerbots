@@ -1,4 +1,6 @@
 #include "playerbot/playerbot.h"
+#include "playerbot/BotWindow.h"
+#include "playerbot/MasterObservers.h"
 #include "BotRecruitment.h"
 #include "BotPartyCommands.h"
 #include "playerbot/PlayerbotAIConfig.h"
@@ -1159,17 +1161,25 @@ void PlayerbotMgr::HandleMasterIncomingPacket(const WorldPacket& packet)
     if (packet.GetOpcode() == CMSG_GOSSIP_SELECT_OPTION)
         BotRecruitment::FollowMoltenCoreEntry(GetMaster(), packet);
 
-    ForEachPlayerbot([&](Player* bot)
+    static bool const filter = sConfig.GetBoolDefault("Playerbot.FilterMasterPackets", true);
+    if (!filter || BotObservers::Observes(BotObservers::Client, packet.GetOpcode()))
     {
-        bot->GetPlayerbotAI()->HandleMasterIncomingPacket(packet);
-    });
-
-    sRandomPlayerbotMgr.ForEachPlayerbot([&](Player* bot)
-    {
-        if (bot->GetPlayerbotAI()->GetMaster() == GetMaster())
-            bot->GetPlayerbotAI()->HandleMasterIncomingPacket(packet);
-    });
-
+        uint32 visits = 0, delivered = 0;
+        auto notify = [&](Player* bot, bool random)
+        {
+            ++visits;
+            PlayerbotAI* ai = bot->GetPlayerbotAI();
+            if (!ai || (random && ai->GetMaster() != GetMaster())) return;
+            ai->HandleMasterIncomingPacket(packet);
+            ++delivered;
+        };
+        ForEachPlayerbot([&](Player* bot) { notify(bot, false); });
+        sRandomPlayerbotMgr.ForEachPlayerbot([&](Player* bot) { notify(bot, true); });
+        BotWindow::Add(BotWindow::Visits, visits);
+        BotWindow::Add(BotWindow::Delivered, delivered);
+    }
+    else
+        BotWindow::Add(BotWindow::FilteredIn);
     switch (packet.GetOpcode())
     {
         // if master is logging out, log out all bots
@@ -1188,19 +1198,26 @@ void PlayerbotMgr::HandleMasterIncomingPacket(const WorldPacket& packet)
 }
 void PlayerbotMgr::HandleMasterOutgoingPacket(const WorldPacket& packet)
 {
-   ForEachPlayerbot([&](Player* bot)
-   {
-        if (!bot->GetPlayerbotAI())
-            return;
-
-        bot->GetPlayerbotAI()->HandleMasterOutgoingPacket(packet);
-    });
-
-    sRandomPlayerbotMgr.ForEachPlayerbot([&](Player* bot)
+    static bool const filter = sConfig.GetBoolDefault("Playerbot.FilterMasterPackets", true);
+    if (!filter || BotObservers::Observes(BotObservers::Server, packet.GetOpcode()))
     {
-        if (bot->GetPlayerbotAI()->GetMaster() == GetMaster())
-            bot->GetPlayerbotAI()->HandleMasterOutgoingPacket(packet);
-    });
+        uint32 visits = 0, delivered = 0;
+        auto notify = [&](Player* bot, bool random)
+        {
+            ++visits;
+            PlayerbotAI* ai = bot->GetPlayerbotAI();
+            if (!ai || (random && ai->GetMaster() != GetMaster())) return;
+            ai->HandleMasterOutgoingPacket(packet);
+            ++delivered;
+        };
+        ForEachPlayerbot([&](Player* bot) { notify(bot, false); });
+        sRandomPlayerbotMgr.ForEachPlayerbot([&](Player* bot) { notify(bot, true); });
+        BotWindow::Add(BotWindow::Visits, visits);
+        BotWindow::Add(BotWindow::Delivered, delivered);
+    }
+    else
+        BotWindow::Add(BotWindow::FilteredOut);
+
 }
 
 void PlayerbotMgr::SaveToDB()

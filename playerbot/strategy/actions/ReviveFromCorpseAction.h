@@ -20,7 +20,9 @@ namespace ai
 
 	class SpiritHealerAction : public MovementAction 
     {
-	public:
+        uint32 retryAt = 0, retryMap = 0;
+        ObjectGuid retryCorpse;
+    public:
 	    SpiritHealerAction(PlayerbotAI* ai, std::string name = "spirit healer") : MovementAction(ai,name) {}
         virtual bool Execute(Event& event) override;
         virtual bool isUseful() override;

@@ -4,6 +4,8 @@
 #endif
 #include "PlayerbotMgr.h"
 #include "playerbot/playerbot.h"
+#include "playerbot/BotWindow.h"
+#include "playerbot/MasterObservers.h"
 #include "playerbot/SpellSelectionGuard.h"
 #include "playerbot/strategy/actions/ClassicRaidActions.h"
 #include "playerbot/strategy/actions/NaxxramasControlCommands.h"
@@ -150,7 +152,12 @@ void PacketHandlingHelper::AddHandler(uint16 opcode, std::string handler, bool s
 void PacketHandlingHelper::Handle(ExternalEventHelper &helper)
 {
     std::unique_lock<std::mutex> lock(m_botPacketMutex, std::try_to_lock);
-    if (!lock.owns_lock() || queue.empty()) //Packets do not have to be handled now. Handle them later.
+    if (!lock.owns_lock())
+    {
+        BotWindow::Add(BotWindow::DrainBusy);
+        return;
+    }
+    if (queue.empty()) //Packets do not have to be handled now. Handle them later.
         return;
 
     std::stack<WorldPacket> delayed;
@@ -159,7 +166,10 @@ void PacketHandlingHelper::Handle(ExternalEventHelper &helper)
     {
         if (!helper.HandlePacket(handlers, queue.top()))
             if(delay[queue.top().GetOpcode()])
+            {
                 delayed.push(std::move(queue.top()));
+                BotWindow::Add(BotWindow::Retries);
+            }
         queue.pop();
     }
 
@@ -171,12 +181,11 @@ void PacketHandlingHelper::AddPacket(const WorldPacket& packet)
     if (packet.empty() && packet.GetOpcode() != MSG_RAID_READY_CHECK)
         return;
 
-    m_botPacketMutex.lock(); //We are going to add packets. Stop any new handling and add them.
-
-	if (handlers.find(packet.GetOpcode()) != handlers.end())
-        queue.push(WorldPacket(packet));
-
-    m_botPacketMutex.unlock();
+    // Registrations are immutable after the AI constructor completes.
+    if (handlers.find(packet.GetOpcode()) == handlers.end()) return;
+    std::lock_guard<std::mutex> guard(m_botPacketMutex);
+    queue.push(WorldPacket(packet));
+    BotWindow::Peak(BotWindow::QueuePeak, queue.size());
 }
 
 PlayerbotAI::PlayerbotAI() : PlayerbotAIBase(), bot(NULL), aiObjectContext(NULL),
@@ -246,28 +255,8 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
     currentEngine = engines[(uint8)BotState::BOT_STATE_NON_COMBAT];
     currentState = BotState::BOT_STATE_NON_COMBAT;
     
-    masterIncomingPacketHandlers.AddHandler(CMSG_GAMEOBJ_USE, "use game object");
-    masterIncomingPacketHandlers.AddHandler(CMSG_AREATRIGGER, "area trigger");
-    masterIncomingPacketHandlers.AddHandler(CMSG_LOOT_ROLL, "loot roll", true);
-    masterIncomingPacketHandlers.AddHandler(CMSG_GOSSIP_HELLO, "gossip hello");
-    masterIncomingPacketHandlers.AddHandler(CMSG_QUESTGIVER_HELLO, "gossip hello");
-    masterIncomingPacketHandlers.AddHandler(CMSG_QUESTGIVER_COMPLETE_QUEST, "complete quest");
-    masterIncomingPacketHandlers.AddHandler(CMSG_QUESTGIVER_ACCEPT_QUEST, "accept quest");
-    masterIncomingPacketHandlers.AddHandler(CMSG_QUEST_CONFIRM_ACCEPT, "confirm quest");
-    masterIncomingPacketHandlers.AddHandler(CMSG_ACTIVATETAXI, "activate taxi");
-    masterIncomingPacketHandlers.AddHandler(CMSG_ACTIVATETAXIEXPRESS, "activate taxi");
-    masterIncomingPacketHandlers.AddHandler(CMSG_TAXICLEARALLNODES, "taxi done");
-    masterIncomingPacketHandlers.AddHandler(CMSG_TAXICLEARNODE, "taxi done");
-    masterIncomingPacketHandlers.AddHandler(CMSG_GROUP_UNINVITE, "uninvite");
-    masterIncomingPacketHandlers.AddHandler(CMSG_GROUP_UNINVITE_GUID, "uninvite guid");
-    masterIncomingPacketHandlers.AddHandler(CMSG_PUSHQUESTTOPARTY, "quest share");
-    masterIncomingPacketHandlers.AddHandler(CMSG_CAST_SPELL, "see spell");
-    masterIncomingPacketHandlers.AddHandler(CMSG_REPOP_REQUEST, "release spirit");
-    masterIncomingPacketHandlers.AddHandler(CMSG_RECLAIM_CORPSE, "revive from corpse");
-
-#ifdef MANGOSBOT_TWO
-    masterIncomingPacketHandlers.AddHandler(CMSG_LFG_TELEPORT, "lfg teleport");
-#endif
+    for (auto const& observer : BotObservers::Client)
+        masterIncomingPacketHandlers.AddHandler(observer.opcode, observer.name, observer.retry);
 
     botOutgoingPacketHandlers.AddHandler(SMSG_PETITION_SHOW_SIGNATURES, "petition offer");
     botOutgoingPacketHandlers.AddHandler(SMSG_BATTLEFIELD_STATUS, "bg status");
@@ -318,10 +307,8 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
     botOutgoingPacketHandlers.AddHandler(SMSG_DUEL_REQUESTED, "duel requested");
     botOutgoingPacketHandlers.AddHandler(SMSG_INVENTORY_CHANGE_FAILURE, "inventory change failure");
 
-    masterOutgoingPacketHandlers.AddHandler(SMSG_PARTY_COMMAND_RESULT, "party command");
-#ifndef MANGOSBOT_ZERO
-    masterOutgoingPacketHandlers.AddHandler(MSG_RAID_READY_CHECK_FINISHED, "ready check finished");
-#endif
+    for (auto const& observer : BotObservers::Server)
+        masterOutgoingPacketHandlers.AddHandler(observer.opcode, observer.name, observer.retry);
 
     if (!HasRealPlayerMaster() && bot->GetFreeTalentPoints() > 0)
     {

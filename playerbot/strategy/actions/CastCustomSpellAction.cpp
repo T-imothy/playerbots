@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotWindow.h"
 #include "CastCustomSpellAction.h"
 
 #include "playerbot/PlayerbotAIConfig.h"
@@ -425,7 +426,36 @@ bool CastCustomSpellAction::CastSummonPlayer(Player* requester, std::string comm
 bool CastRandomSpellAction::Execute(Event& event)
 {
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
-    std::list<std::pair<uint32, std::string>> spellMap = GetSpellList();
+    static bool const fast = sConfig.GetBoolDefault("Playerbot.BoundedMaintenance", true);
+    bool const enchant = fast && getName() == "enchant random item";
+    if (enchant && (!bot->IsInWorld() || bot->IsInCombat() || bot->IsBeingTeleported() ||
+        bot->InBattleGround() || !bot->IsAlive() || bot->IsMoving()))
+        return false;
+    auto const begun = BotWindow::Clock::now();
+    std::list<std::pair<uint32, std::string>> spellMap;
+    if (!enchant)
+        spellMap = GetSpellList();
+    else
+    {
+        // The chat listing formats every reagent for every profession. Automatic
+        // enchanting only consumes spell IDs. Validate inventory at scoring and cast.
+        for (auto const& learned : bot->GetSpellMap())
+        {
+            auto const* info = sServerFacade.LookupSpellInfo(learned.first);
+            if (info && learned.second.state != PLAYERSPELL_REMOVED && !learned.second.disabled &&
+                !IsPassiveSpell(learned.first) && AcceptSpell(info))
+                spellMap.emplace_back(learned.first, std::string());
+        }
+        if (!spellMap.empty())
+        {
+            auto start = spellMap.begin();
+            std::advance(start, nextEnchant % spellMap.size());
+            spellMap.splice(spellMap.end(), spellMap, spellMap.begin(), start);
+        }
+        BotWindow::Time(BotWindow::EnchantListUs, begun);
+    }
+    auto const scoring = BotWindow::Clock::now();
+    uint32 inspected = 0;
     
     Unit* target = nullptr;
     GameObject* got = nullptr;
@@ -471,6 +501,13 @@ bool CastRandomSpellAction::Execute(Event& event)
     std::vector<std::pair<uint32, std::pair<uint32, WorldObject*>>> spellList;
     for (auto & spell : spellMap)
     {
+        if (enchant && inspected && BotWindow::Clock::now() - scoring >= std::chrono::milliseconds(4))
+        {
+            // Yield between complete candidate evaluations, never during a cast.
+            BotWindow::Add(BotWindow::EnchantYield);
+            break;
+        }
+        ++inspected;
         uint32 spellId = spell.first;
 
         const SpellEntry* pSpellInfo = sServerFacade.LookupSpellInfo(spellId);
@@ -520,6 +557,12 @@ bool CastRandomSpellAction::Execute(Event& event)
         }
     }
 
+    if (enchant)
+    {
+        BotWindow::Time(BotWindow::EnchantCheckUs, scoring);
+        nextEnchant = inspected < spellMap.size() ? (nextEnchant + inspected) % spellMap.size() : 0;
+    }
+
     if (spellList.empty())
     {
         return false;
@@ -555,7 +598,15 @@ bool CastRandomSpellAction::Execute(Event& event)
         uint32 spellId = spell.first;
         WorldObject* wo = spell.second.second;
 
-        return castSpell(spellId, wo, requester);
+        if (!enchant) return castSpell(spellId, wo, requester);
+        auto const* info = sServerFacade.LookupSpellInfo(spellId);
+        if (!info || !bot->HasSpell(spellId) || bot->IsInCombat() || !bot->IsInWorld() ||
+            bot->IsBeingTeleported() || !GetSpellPriority(info))
+            return false;
+        auto const beforeCast = BotWindow::Clock::now();
+        bool const result = castSpell(spellId, wo, requester);
+        BotWindow::Time(BotWindow::EnchantCastUs, beforeCast);
+        return result;
     }
 
     return false;

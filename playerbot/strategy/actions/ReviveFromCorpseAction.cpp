@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotWindow.h"
 #include "AreaTriggerAction.h"
 #include "ReviveFromCorpseAction.h"
 #include "playerbot/PlayerbotFactory.h"
@@ -263,7 +264,9 @@ bool FindCorpseAction::Execute(Event& event)
         else
         {
 
+            auto const walkStart = BotWindow::Clock::now();
             moved = MoveTo(moveToPos.getMapId(), moveToPos.getX(), moveToPos.getY(), moveToPos.getZ(), false, false);
+            BotWindow::Time(BotWindow::CorpseWalkUs, walkStart);
 
             if (!moved && !ai->HasActivePlayerMaster()) //We could not move to coprse. Try spirithealer instead.
             {
@@ -294,7 +297,9 @@ bool SpiritHealerAction::Execute(Event& event)
     }
 
     uint32 dCount = AI_VALUE(uint32, "death count");
+    auto const choiceStart = BotWindow::Clock::now();
     GuidPosition grave = AI_VALUE(GuidPosition, "best graveyard");
+    BotWindow::Time(BotWindow::GraveChoiceUs, choiceStart);
 
     //something went wrong
     if (!grave)
@@ -338,7 +343,9 @@ bool SpiritHealerAction::Execute(Event& event)
         bot->DurabilityLossAll(0.25f, true);
 
         bot->SpawnCorpseBones();
+        auto const saveStart = BotWindow::Clock::now();
         bot->SaveToDB();
+        BotWindow::Time(BotWindow::GraveSaveUs, saveStart);
         context->GetValue<ObjectGuid>("current target")->Set(ObjectGuid());
         bot->SetSelectionGuid(ObjectGuid());
         ai->TellPlayer(requester, BOT_TEXT("hello"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
@@ -383,7 +390,29 @@ bool SpiritHealerAction::Execute(Event& event)
     }
     else
     {
-        return MoveTo(grave.getMapId(), grave.getX(), grave.getY(), grave.getZ(), false, false);
+        static bool const throttle = sConfig.GetBoolDefault("Playerbot.BoundedMaintenance", true);
+        bool const background = throttle && !event.getOwner() && !ai->HasRealPlayerMaster() &&
+            !bot->InBattleGround() && !bot->GetInstanceId() && !bot->GetGroup() && !bot->isRealPlayer();
+        uint32 const now = WorldTimer::getMSTime();
+        if (background && retryAt && retryCorpse == corpse->GetObjectGuid() && retryMap == bot->GetMapId() &&
+            int32(retryAt - now) > 0)
+        {
+            BotWindow::Add(BotWindow::PathRetry);
+            return false;
+        }
+        retryAt = 0;
+        auto const walkStart = BotWindow::Clock::now();
+        ObjectGuid const corpseId = corpse->GetObjectGuid();
+        uint32 const currentMap = bot->GetMapId();
+        bool const moved = MoveTo(grave.getMapId(), grave.getX(), grave.getY(), grave.getZ(), false, false);
+        BotWindow::Time(BotWindow::GraveWalkUs, walkStart);
+        if (background && !moved)
+        {
+            retryCorpse = corpseId;
+            retryMap = currentMap;
+            retryAt = now + 2000;
+        }
+        return moved;
     }
 }
 
