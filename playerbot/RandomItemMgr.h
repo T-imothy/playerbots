@@ -1,3 +1,4 @@
+#include <unordered_map>
 #ifndef _RandomItemMgr_H
 #define _RandomItemMgr_H
 
@@ -60,14 +61,13 @@ struct ItemInfoEntry
 {
     ItemInfoEntry() : minLevel(0), itemLevel(0), source(0), team(0), repRank(0), repFaction(0), reqSkill(0), reqSkillRank(0), pvpRank(0), quality(0), slot(0), itemId(0)
     {
-        for (int i = 1; i <= MAX_STAT_SCALES; ++i)
-        {
-            weights[i] = 0;
-        }
         itemSpec = ITEM_SPEC_NONE;
     }
 
-    std::map<uint32, uint32> weights;
+    // The DB has exactly 32 scale columns. Read-only lookups must not
+    // allocate or insert a new key when a spec is missing.
+    uint32 weights[MAX_STAT_SCALES + 1] = {};
+    uint32 Weight(uint32 spec) const { return spec <= MAX_STAT_SCALES ? weights[spec] : 0; }
     uint32 minLevel;
     uint32 itemLevel;
     uint32 source;
@@ -91,6 +91,7 @@ struct WeightScale
 {
     WeightScaleInfo info;
     WeightScaleStats stats;
+    std::unordered_map<std::string, uint32> byStat;
 };
 
 //typedef std::map<uint32, WeightScale> WeightScales;

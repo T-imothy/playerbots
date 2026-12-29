@@ -1,3 +1,7 @@
+#include <array>
+#include <charconv>
+#include <unordered_map>
+#include "Config/Config.h"
 #include <chrono>
 
 #include "playerbot/playerbot.h"
@@ -884,6 +888,128 @@ bool RandomItemMgr::CanEquipWeapon(uint8 clazz, ItemPrototype const* proto)
     return true;
 }
 
+namespace
+{
+    // Match GetQuestIdsForItem: one entry per reward group, retaining
+    // template iteration order, even when both groups award the same item.
+    using RewardIndex = std::unordered_map<uint32, std::vector<uint32>>;
+    RewardIndex IndexRewards()
+    {
+        RewardIndex result;
+        auto const& quests = sObjectMgr.GetQuestTemplates();
+        result.reserve(quests.size());
+        for (auto const& entry : quests)
+        {
+            auto const* quest = entry.second.get();
+            auto add = [&](auto const& rewards, uint32 count)
+            {
+                for (uint32 i = 0; i < count; ++i)
+                {
+                    uint32 const item = rewards[i];
+                    if (item && std::find(rewards, rewards + i, item) == rewards + i)
+                        result[item].push_back(quest->GetQuestId());
+                }
+            };
+            add(quest->RewItemId, quest->GetRewItemsCount());
+            add(quest->RewChoiceItemId, quest->GetRewChoiceItemsCount());
+        }
+        return result;
+    }
+
+    // Recompute authoritative data from this expansion every time. The MyISAM
+    // table is a derived projection: compare every persisted column, not a
+    // snapshot timestamp or a hash of just the weights.
+    using ItemProjection = std::array<uint32, 9 + MAX_STAT_SCALES>;
+    static_assert(MAX_STAT_SCALES == 32);
+    constexpr char itemColumns[] = "id,quality,slot,source,sourceId,team,faction,factionRepRank,minLevel,scale_1,scale_2,scale_3,scale_4,scale_5,scale_6,scale_7,scale_8,scale_9,scale_10,scale_11,scale_12,scale_13,scale_14,scale_15,scale_16,scale_17,scale_18,scale_19,scale_20,scale_21,scale_22,scale_23,scale_24,scale_25,scale_26,scale_27,scale_28,scale_29,scale_30,scale_31,scale_32";
+
+    ItemProjection ProjectItem(ItemInfoEntry const& item)
+    {
+        ItemProjection row{item.itemId, item.quality, item.slot, item.source,
+            item.sourceIds.empty() ? 0u : item.sourceIds.front(), item.team, item.repFaction, item.repRank, item.minLevel};
+        for (uint32 spec = 1; spec <= MAX_STAT_SCALES; ++spec)
+            row[8 + spec] = item.Weight(spec);
+        return row;
+    }
+
+    void AppendItemRow(std::string& sql, ItemProjection const& row)
+    {
+        sql.push_back('(');
+        for (auto v : row)
+        {
+            char value[16];
+            auto end = std::to_chars(value, value + sizeof(value), v).ptr;
+            sql.append(value, end);
+            sql.push_back(',');
+        }
+        sql.back() = ')';
+    }
+
+    // One bounded statement avoids the DELETE/INSERT gap even on MyISAM.
+    // A failed read or an empty table safely falls back to refreshing all rows.
+    class ItemProjectionWriter
+    {
+        std::unordered_map<uint32, ItemProjection> existing;
+        std::string const prefix = std::string("REPLACE INTO ai_playerbot_item_info_cache (") + itemColumns + ") VALUES ";
+        std::string sql;
+        uint32 changed = 0, identical = 0, pending = 0, errors = 0, batches = 0;
+        void Flush()
+        {
+            if (!pending) return;
+            if (!CharacterDatabase.DirectExecute(sql.c_str()))
+                ++errors;
+            ++batches;
+            pending = 0;
+        }
+    public:
+        ItemProjectionWriter()
+        {
+            if (!sConfig.GetBoolDefault("Playerbot.DiffItemCache", true)) return;
+            std::string query = std::string("SELECT ") + itemColumns + " FROM ai_playerbot_item_info_cache";
+            auto result = CharacterDatabase.Query(query.c_str());
+            if (!result) return;
+            existing.reserve(result->GetRowCount());
+            do
+            {
+                auto* fields = result->Fetch();
+                ItemProjection row{};
+                bool complete = true;
+                for (size_t i = 0; i < row.size(); ++i)
+                {
+                    if (!fields[i].GetString()) { complete = false; break; }
+                    row[i] = fields[i].GetUInt32();
+                }
+                if (complete) existing.emplace(row[0], row);
+            } while (result->NextRow());
+        }
+
+        void Save(ItemInfoEntry const& item)
+        {
+            auto row = ProjectItem(item);
+            auto old = existing.find(row[0]);
+            if (old != existing.end() && old->second == row)
+            {
+                ++identical;
+                return;
+            }
+            if (!pending) sql = prefix;
+            else sql.push_back(',');
+            AppendItemRow(sql, row);
+            ++changed;
+            if (++pending == 128) Flush();
+        }
+
+        void Finish()
+        {
+            Flush();
+            sLog.outPerformance("BOT_ITEM_SYNC matched=%u changed=%u batches=%u failed=%u",
+                identical, changed, batches, errors);
+            if (errors)
+                sLog.outError("Bot item cache persistence failed for %u batches. In-memory weights were calculated from current data.", errors);
+        }
+    };
+}
+
 void RandomItemMgr::BuildItemInfoCache()
 {
     struct CachedConditionEntry
@@ -896,6 +1022,7 @@ void RandomItemMgr::BuildItemInfoCache()
     for (auto& [key, itemInfo] : itemInfoCache)
         if (itemInfo)
             delete itemInfo;
+    itemInfoCache.clear();
 
     uint32 maxLevel = sWorld.getConfig(CONFIG_UINT32_MAX_PLAYER_LEVEL);
 
@@ -951,6 +1078,7 @@ void RandomItemMgr::BuildItemInfoCache()
                 stat.weight = weight;
 
                 m_weightScales[id].stats.push_back(stat);
+                m_weightScales[id].byStat.emplace(stat.stat, stat.weight);
                 statcount++;
 
             } while (result->NextRow());
@@ -1048,7 +1176,12 @@ void RandomItemMgr::BuildItemInfoCache()
     sLog.outString("Calculating stat weights for %d items...", sItemStorage.GetMaxEntry());
     BarGoLink bar(sItemStorage.GetMaxEntry());
 
-    CharacterDatabase.BeginTransaction();
+    auto const beforeIndex = std::chrono::steady_clock::now();
+    bool const indexed = sConfig.GetBoolDefault("Playerbot.IndexQuestRewards", true);
+    auto const rewards = indexed ? IndexRewards() : RewardIndex{};
+    auto const beforeCompare = std::chrono::steady_clock::now();
+    ItemProjectionWriter writer;
+    auto const beforeScoring = std::chrono::steady_clock::now();
 
     // generate stat weights for classes/specs
     for (uint32 itemId = 0; itemId < sItemStorage.GetMaxEntry(); ++itemId)
@@ -1112,7 +1245,7 @@ void RandomItemMgr::BuildItemInfoCache()
         EquipmentSlots slot = EQUIPMENT_SLOT_END;
         for (std::map<EquipmentSlots, std::set<InventoryType> >::iterator i = viableSlots.begin(); i != viableSlots.end(); ++i)
         {
-            std::set<InventoryType> slots = viableSlots[(EquipmentSlots)i->first];
+            auto const& slots = i->second;
             if (slots.find((InventoryType)proto->InventoryType) != slots.end())
                 slot = i->first;
         }
@@ -1191,12 +1324,15 @@ void RandomItemMgr::BuildItemInfoCache()
         // check quests
         if (cacheInfo->source == ITEM_SOURCE_NONE || cacheInfo->source == ITEM_SOURCE_PVP)
         {
-            std::vector<uint32> questIds = GetQuestIdsForItem(proto->ItemId);
+            std::vector<uint32> fallback;
+            if (!indexed) fallback = GetQuestIdsForItem(proto->ItemId);
+            auto const reward = rewards.find(proto->ItemId);
+            auto const& questIds = reward != rewards.end() ? reward->second : fallback;
             if (questIds.size())
             {
                 bool isAlly = false;
                 bool isHorde = false;
-                for (std::vector<uint32>::iterator i = questIds.begin(); i != questIds.end(); ++i)
+                for (auto i = questIds.begin(); i != questIds.end(); ++i)
                 {
                     Quest const* quest = sObjectMgr.GetQuestTemplate(*i);
                     if (quest)
@@ -1513,42 +1649,15 @@ void RandomItemMgr::BuildItemInfoCache()
 
         cacheInfo->itemSpec = (ItemSpecType)itemSpec;
 
-        // save cache
-        static SqlStatementID delCache;
-        static SqlStatementID insertCache;
-
-        SqlStatement stmt = CharacterDatabase.CreateStatement(delCache, "DELETE FROM ai_playerbot_item_info_cache WHERE id = ?");
-        stmt.PExecute(proto->ItemId);
-
-        stmt = CharacterDatabase.CreateStatement(insertCache, "INSERT INTO ai_playerbot_item_info_cache (id, quality, slot, source, sourceId, team, faction, factionRepRank, minLevel, "
-            "scale_1, scale_2, scale_3, scale_4, scale_5, scale_6, scale_7, scale_8, scale_9, scale_10, scale_11, scale_12, scale_13, scale_14, scale_15, "
-            "scale_16, scale_17, scale_18, scale_19, scale_20, scale_21, scale_22, scale_23, scale_24, scale_25, scale_26, scale_27, scale_28, scale_29, scale_30, scale_31, scale_32)"
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-
-        stmt.addUInt32(cacheInfo->itemId);
-        stmt.addUInt32(cacheInfo->quality);
-        stmt.addUInt32(cacheInfo->slot);
-        stmt.addUInt32(cacheInfo->source);
-        stmt.addUInt32(cacheInfo->sourceIds.empty() ? 0 : cacheInfo->sourceIds.front());
-        stmt.addUInt32(cacheInfo->team);
-        stmt.addUInt32(cacheInfo->repFaction);
-        stmt.addUInt32(cacheInfo->repRank);
-        stmt.addUInt32(cacheInfo->minLevel);
-
-        for (int i = 1; i <= MAX_STAT_SCALES; ++i)
-        {
-            if (cacheInfo->weights[i])
-                stmt.addUInt32(cacheInfo->weights[i]);
-            else
-                stmt.addUInt32(0);
-        }
-
-        stmt.Execute();
-
+        writer.Save(*cacheInfo);
         itemInfoCache[cacheInfo->itemId] = cacheInfo;
     }
 
-    CharacterDatabase.CommitTransaction();
+    writer.Finish();
+    auto const finished = std::chrono::steady_clock::now();
+    auto ms = [](auto d) { return uint32(std::chrono::duration_cast<std::chrono::milliseconds>(d).count()); };
+    sLog.outPerformance("BOT_ITEM_PHASE index_ms=%u previous_ms=%u score_and_save_ms=%u reward_items=%u",
+        ms(beforeCompare - beforeIndex), ms(beforeScoring - beforeCompare), ms(finished - beforeScoring), uint32(rewards.size()));
     delete dropMap;
 }
 
@@ -2567,19 +2676,13 @@ uint32 RandomItemMgr::ItemStatWeight(Player* player, Item* item)
 
 uint32 RandomItemMgr::CalculateSingleStatWeight(uint8 playerclass, uint8 spec, std::string stat, uint32 value)
 {
-    uint32 statWeight = 0;
-    for (std::vector<WeightScaleStat>::iterator i = m_weightScales[spec].stats.begin(); i != m_weightScales[spec].stats.end(); ++i)
-    {
-        if (stat == i->stat)
-        {
-            statWeight = i->weight * value;
-            if (statWeight)
-                sLog.outDetail("stat: %s, val: %d, weight: %d, total: %d, class: %d, spec: %s", stat.c_str(), value, i->weight, statWeight, playerclass, m_weightScales[spec].info.name.c_str());
-            return statWeight;
-        }
-    }
-
-    return statWeight;
+    auto const& scale = m_weightScales[spec];
+    auto weight = scale.byStat.find(stat);
+    if (weight == scale.byStat.end()) return 0;
+    uint32 const total = weight->second * value;
+    if (total)
+        sLog.outDetail("stat: %s, val: %d, weight: %d, total: %d, class: %d, spec: %s", stat.c_str(), value, weight->second, total, playerclass, scale.info.name.c_str());
+    return total;
 }
 
 bool CheckItemSpec(uint8 spec, ItemSpecType itSpec)
@@ -2809,7 +2912,7 @@ uint32 RandomItemMgr::GetUpgrade(Player* player, std::string spec, uint8 slot, u
 
     if (itemId && itemInfoCache[itemId])
     {
-        oldStatWeight = itemInfoCache[itemId]->weights[specId];
+        oldStatWeight = itemInfoCache[itemId]->Weight(specId);
 
         if (oldStatWeight)
             sLog.outString("Old Item: %d, weight: %d", itemId, oldStatWeight);
@@ -2824,7 +2927,7 @@ uint32 RandomItemMgr::GetUpgrade(Player* player, std::string spec, uint8 slot, u
             continue;
 
         // skip useless items
-        if (info->weights[specId] == 0)
+        if (info->Weight(specId) == 0)
             continue;
 
         // skip higher lvl
@@ -2848,11 +2951,11 @@ uint32 RandomItemMgr::GetUpgrade(Player* player, std::string spec, uint8 slot, u
             continue;
 
         // skip worse items
-        if (info->weights[specId] <= oldStatWeight)
+        if (info->Weight(specId) <= oldStatWeight)
             continue;
 
         // skip items that only fit in slot, but not stats
-        if (!itemId && info->weights[specId] == 1 && player->GetLevel() > 40)
+        if (!itemId && info->Weight(specId) == 1 && player->GetLevel() > 40)
             continue;
 
         // skip quest items
@@ -2869,7 +2972,7 @@ uint32 RandomItemMgr::GetUpgrade(Player* player, std::string spec, uint8 slot, u
         }
 
         // skip no stats trinkets
-        if (info->weights[specId] == 1 &&
+        if (info->Weight(specId) == 1 &&
             info->slot == EQUIPMENT_SLOT_NECK ||
             info->slot == EQUIPMENT_SLOT_TRINKET1 ||
             info->slot == EQUIPMENT_SLOT_TRINKET2 ||
@@ -2882,10 +2985,10 @@ uint32 RandomItemMgr::GetUpgrade(Player* player, std::string spec, uint8 slot, u
         uint32 bestSpecScore = 0;
         for (std::vector<uint32>::iterator i = classspecs.begin(); i != classspecs.end(); ++i)
         {
-            if (info->weights[*i] > bestSpecScore)
+            if (info->Weight(*i) > bestSpecScore)
             {
                 bestSpecId = *i;
-                bestSpecScore = info->weights[specId];
+                bestSpecScore = info->Weight(specId);
             }
         }
 
@@ -2895,14 +2998,14 @@ uint32 RandomItemMgr::GetUpgrade(Player* player, std::string spec, uint8 slot, u
         if (!closestUpgrade)
         {
             closestUpgrade = info->itemId;
-            closestUpgradeWeight = info->weights[specId];
+            closestUpgradeWeight = info->Weight(specId);
         }
 
         // pick closest upgrade
-        if (info->weights[specId] < closestUpgradeWeight)
+        if (info->Weight(specId) < closestUpgradeWeight)
         {
             closestUpgrade = info->itemId;
-            closestUpgradeWeight = info->weights[specId];
+            closestUpgradeWeight = info->Weight(specId);
         }
     }
 
@@ -2926,7 +3029,7 @@ std::vector<uint32> RandomItemMgr::GetUpgradeList(Player* player, uint32 specId,
 
     if (itemId && itemInfoCache[itemId])
     {
-        oldStatWeight = itemInfoCache[itemId]->weights[specId];
+        oldStatWeight = itemInfoCache[itemId]->Weight(specId);
 
         if (oldStatWeight)
             sLog.outString("Old Item: %d, weight: %d", itemId, oldStatWeight);
@@ -2941,7 +3044,7 @@ std::vector<uint32> RandomItemMgr::GetUpgradeList(Player* player, uint32 specId,
             continue;
 
         // skip useless items
-        if (info->weights[specId] == 0)
+        if (info->Weight(specId) == 0)
             continue;
 
         // skip higher lvl
@@ -2965,11 +3068,11 @@ std::vector<uint32> RandomItemMgr::GetUpgradeList(Player* player, uint32 specId,
             continue;
 
         // skip worse items
-        if (info->weights[specId] <= oldStatWeight)
+        if (info->Weight(specId) <= oldStatWeight)
             continue;
 
         // skip items that only fit in slot, but not stats
-        if (!itemId && info->weights[specId] == 1 && player->GetLevel() > 20)
+        if (!itemId && info->Weight(specId) == 1 && player->GetLevel() > 20)
             continue;
 
         // skip quest items
@@ -2986,7 +3089,7 @@ std::vector<uint32> RandomItemMgr::GetUpgradeList(Player* player, uint32 specId,
         }
 
         // skip no stats trinkets
-        if (info->weights[specId] < 2 && (
+        if (info->Weight(specId) < 2 && (
             info->slot == EQUIPMENT_SLOT_NECK ||
             info->slot == EQUIPMENT_SLOT_TRINKET1 ||
             info->slot == EQUIPMENT_SLOT_TRINKET2 ||
@@ -3013,10 +3116,10 @@ std::vector<uint32> RandomItemMgr::GetUpgradeList(Player* player, uint32 specId,
         //    uint32 bestSpecScore = 0;
         //    for (std::vector<uint32>::iterator i = classspecs.begin(); i != classspecs.end(); ++i)
         //    {
-        //        if (info->weights[*i] > bestSpecScore)
+        //        if (info->Weight(*i) > bestSpecScore)
         //        {
         //            bestSpecId = *i;
-        //            bestSpecScore = info->weights[specId];
+        //            bestSpecScore = info->Weight(specId);
         //        }
         //    }
 
@@ -3028,10 +3131,10 @@ std::vector<uint32> RandomItemMgr::GetUpgradeList(Player* player, uint32 specId,
         //continue;
 
         // pick closest upgrade
-        if (info->weights[specId] > closestUpgradeWeight)
+        if (info->Weight(specId) > closestUpgradeWeight)
         {
             closestUpgrade = info->itemId;
-            closestUpgradeWeight = info->weights[specId];
+            closestUpgradeWeight = info->Weight(specId);
         }
     }
 
@@ -3039,7 +3142,7 @@ std::vector<uint32> RandomItemMgr::GetUpgradeList(Player* player, uint32 specId,
         sLog.outString("New Items: %zu, Old item:%d, New items max: %d", listItems.size(), oldStatWeight, closestUpgradeWeight);
 
     // sort by stat weight
-    std::sort(listItems.begin(), listItems.end(), [specId](int a, int b) { return sRandomItemMgr.GetStatWeight(a, specId) <= sRandomItemMgr.GetStatWeight(b, specId); });
+    std::sort(listItems.begin(), listItems.end(), [specId](int a, int b) { return sRandomItemMgr.GetStatWeight(a, specId) < sRandomItemMgr.GetStatWeight(b, specId); });
 
     return listItems;
 }
@@ -3157,7 +3260,7 @@ uint32 RandomItemMgr::GetStatWeight(Player* player, uint32 itemId)
     std::map<uint32, ItemInfoEntry*>::iterator itr = itemInfoCache.find(itemId);
     if (itr != itemInfoCache.end())
     {
-        statWeight = itr->second->weights[specId];
+        statWeight = itr->second->Weight(specId);
     }
 
     return statWeight;
@@ -3180,7 +3283,7 @@ uint32 RandomItemMgr::GetStatWeight(uint32 itemId, uint32 specId)
     std::map<uint32, ItemInfoEntry*>::iterator itr = itemInfoCache.find(itemId);
     if (itr != itemInfoCache.end())
     {
-        statWeight = itr->second->weights[specId];
+        statWeight = itr->second->Weight(specId);
     }
 
     return statWeight;
@@ -3248,7 +3351,7 @@ uint32 RandomItemMgr::GetLiveStatWeight(Player* player, uint32 itemId, uint32 sp
     if (!info)
         return 0;
 
-    statWeight = info->weights[specId];
+    statWeight = info->Weight(specId);
 
     // skip higher lvl
     if (info->minLevel > player->GetLevel())
@@ -3341,7 +3444,7 @@ uint32 RandomItemMgr::GetLiveStatWeight(Player* player, uint32 itemId, uint32 sp
         return 0;
 
     // skip no stats trinkets
-    if (info->weights[specId] == 1 && (
+    if (info->Weight(specId) == 1 && (
         info->slot == EQUIPMENT_SLOT_NECK ||
         info->slot == EQUIPMENT_SLOT_TRINKET1 ||
         info->slot == EQUIPMENT_SLOT_TRINKET2 ||
@@ -3360,10 +3463,10 @@ uint32 RandomItemMgr::GetLiveStatWeight(Player* player, uint32 itemId, uint32 sp
         if (m_weightScales[spec].info.classId != player->getClass())
             continue;
 
-        if (info->weights[spec] > bestSpecScore && info->weights[spec] > 1)
+        if (info->Weight(spec) > bestSpecScore && info->Weight(spec) > 1)
         {
             bestSpecId = spec;
-            bestSpecScore = info->weights[spec];
+            bestSpecScore = info->Weight(spec);
         }
     }*/
 
@@ -3380,33 +3483,80 @@ uint32 RandomItemMgr::GetLiveStatWeight(Player* player, uint32 itemId, uint32 sp
     return statWeight;
 }
 
+static bool ParseEquipment(char const* input, std::array<uint32, 6>& row)
+{
+    if (!input) return false;
+    char const* const end = input + std::char_traits<char>::length(input);
+    for (size_t i = 0; i < row.size(); ++i)
+    {
+        auto parsed = std::from_chars(input, end, row[i]);
+        if (parsed.ec != std::errc()) return false;
+        if (i == row.size() - 1) return parsed.ptr == end;
+        if (parsed.ptr == end || *parsed.ptr != ',') return false;
+        input = parsed.ptr + 1;
+    }
+    return false;
+}
+
 void RandomItemMgr::BuildEquipCache()
 {
     uint32 maxLevel = DEFAULT_MAX_LEVEL;
 
     equipCache.clear();
 
-    auto results = CharacterDatabase.PQuery("select clazz, spec, lvl, slot, quality, item from ai_playerbot_equip_cache");
+    // Read the same table in the same order. One delimited column avoids
+    // materializing six offset/field objects per item in the MySQL adapter.
+    bool const compact = sConfig.GetBoolDefault("Playerbot.CompactEquipRead", true);
+    auto results = compact ? CharacterDatabase.Query(
+        "SELECT CONCAT(IFNULL(clazz,0),',',IFNULL(spec,0),',',IFNULL(lvl,0),',',IFNULL(slot,0),',',IFNULL(quality,0),',',IFNULL(item,0)) FROM ai_playerbot_equip_cache") : nullptr;
+    bool packed = bool(results);
+    auto nativeRows = [] { return CharacterDatabase.Query("select clazz, spec, lvl, slot, quality, item from ai_playerbot_equip_cache"); };
+    if (!results) results = nativeRows();
     if (results)
     {
         sLog.outString("Loading equipment cache for %d classes, %d levels, %d slots, %d quality from %d items",
                 MAX_CLASSES, maxLevel, EQUIPMENT_SLOT_END, ITEM_QUALITY_ARTIFACT, sItemStorage.GetMaxEntry());
         int count = 0;
-        do
+        auto load = [&]()
         {
-            Field* fields = results->Fetch();
-            uint32 clazz = fields[0].GetUInt32();
-            uint32 spec = fields[1].GetUInt32();
-            uint32 level = fields[2].GetUInt32();
-            uint32 slot = fields[3].GetUInt32();
-            uint32 quality = fields[4].GetUInt32();
-            uint32 itemId = fields[5].GetUInt32();
-
-            BotEquipKey key(level, clazz, spec, slot, quality);
-            equipCache[key].push_back(itemId);
-            count++;
-
-        } while (results->NextRow());
+            RandomItemList* list = nullptr;
+            uint64 previousKey = 0;
+            do
+            {
+                Field* fields = results->Fetch();
+                std::array<uint32, 6> row{};
+                if (packed)
+                {
+                    if (!ParseEquipment(fields[0].GetString(), row))
+                        return false;
+                }
+                else
+                    for (size_t i = 0; i < row.size(); ++i) row[i] = fields[i].GetUInt32();
+                BotEquipKey key(row[2], row[0], row[1], row[3], row[4]);
+                if (!list || previousKey != key.key)
+                {
+                    list = &equipCache[key];
+                    previousKey = key.key;
+                }
+                list->push_back(row[5]);
+                ++count;
+            } while (results->NextRow());
+            return true;
+        };
+        if (!load())
+        {
+            sLog.outError("Invalid compact equipment row, reloading native columns.");
+            results = nativeRows();
+            equipCache.clear();
+            count = 0;
+            packed = false;
+            if (!results || !load())
+            {
+                sLog.outError("Bot equipment cache reload failed");
+                return;
+            }
+        }
+        sLog.outPerformance("BOT_EQUIP_READ rows=%u compact=%u groups=%u", uint32(count), uint32(packed), uint32(equipCache.size()));
         sLog.outString("Equipment cache loaded from %d records", count);
     }
     else

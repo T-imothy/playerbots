@@ -166,6 +166,11 @@ bool RpgTaxiAction::Execute(Event& event)
         DoDelay();
         return false;
     };
+    // Combat or transfer can start after choosing the taxi action. Do not
+    // dismount, eject or change money for a flight that cannot start.
+    if (bot->IsInCombat() || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported() ||
+        bot->IsNonMeleeSpellCasted(false) || bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_CLIENT_CONTROL_LOST))
+        return failed();
     rpg->BeforeExecute();
 
     GuidPosition guidP = rpg->guidP();
