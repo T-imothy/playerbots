@@ -32,12 +32,15 @@ struct Bot {
  unsigned GetTeam(){return 0;} bool isTaxiCheater(){return false;}
  const char* GetName(){return "bot";} unsigned GetGUIDLow(){return 1;}
  unsigned GetMapId(){return 0;}float GetPositionX(){return 0;}float GetPositionY(){return 0;}float GetPositionZ(){return 0;}
- bool IsInCombat(){return false;}bool IsNonMeleeSpellCasted(bool){return false;}unsigned GetMountID(){return 0;}bool HasFlag(unsigned,unsigned){return false;}
+ int state=0;
+ bool IsInCombat(){return state==1;}bool IsNonMeleeSpellCasted(bool){return state==2;}
+ bool IsAlive(){return state!=3;}bool IsInWorld(){return state!=4;}bool IsBeingTeleported(){return state==5;}
+ unsigned GetMountID(){return 0;}bool HasFlag(unsigned,unsigned){return state==6;}
  Creature* GetNPCIfCanInteractWith(GuidPosition,unsigned){return master?&creature:nullptr;}
- void OnTaxiFlightEject(bool){} void ResolvePendingMount(){}
+ unsigned ejections=0;void OnTaxiFlightEject(bool){++ejections;} void ResolvePendingMount(){}
  bool ActivateTaxiPathTo(std::initializer_list<unsigned>,Creature*,unsigned){++attempts; if(success)money-=10;return success;}
 };
-struct AI {void Unmount(){}};
+struct AI {unsigned unmounts=0;void Unmount(){++unmounts;}};
 struct Rpg {std::string next;void BeforeExecute(){} GuidPosition guidP(){return {};}
  void AfterExecute(bool=true,bool=false,std::string action="rpg"){next=action;}};
 struct RpgTaxiAction {Bot* bot;AI* ai;Rpg* rpg;unsigned delays=0;void DoDelay(){++delays;}bool Execute(Event&);};
@@ -50,6 +53,11 @@ int main(){Event e;AI ai;
  bool result=action.Execute(e);assert(result==(mode>=4));assert(bot.money==before);
  assert(action.delays==1);assert(rpg.next==(result?"rpg":"rpg cancel"));
  assert(bot.attempts==(mode>=3?1u:0u));}
+ for(int state=1;state<=6;state++){
+   Bot bot;bot.state=state;bot.success=true;Rpg rpg;AI pilot;RpgTaxiAction action{&bot,&pilot,&rpg};
+   assert(!action.Execute(e));assert(action.delays==1&&rpg.next=="rpg cancel");
+   assert(!bot.attempts&&!bot.ejections&&!pilot.unmounts&&bot.money==777);
+ }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='pb-taxi-') as folder:
