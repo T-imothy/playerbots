@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotWindow.h"
 #include "LfgActions.h"
 #include "playerbot/strategy/ItemVisitors.h"
 #include "playerbot/TravelMgr.h"
@@ -9,11 +10,17 @@ using namespace ai;
 bool LfgJoinAction::Execute(Event& event)
 {
     if (!isUseful())
+    {
+#ifdef MANGOSBOT_ONE
+        BotWindow::Add(BotWindow::LfgUnavailable);
+#endif
         return false;
+    }
     bool const joined = JoinLFG();
 #ifdef MANGOSBOT_ONE
     // No eligible listing is normal while travelling. Retry when circumstances
     // change, or after a short interval, rather than every decision tick.
+    if (joined) BotWindow::Add(BotWindow::LfgJoined);
     retryAfter = joined ? 0 : time(nullptr) + 15;
     if (!joined)
         failedRetryState = GetRetryState();
@@ -204,7 +211,7 @@ bool LfgJoinAction::JoinLFG()
     GrouperType grouperType = ai->GetGrouperType();
 
     if (grouperType == GrouperType::SOLO)
-        return false;
+        { BotWindow::Add(BotWindow::LfgNoChange); return false; }
 
     bool isLFG = false; // member
     bool isLFM = false; // leader
@@ -219,7 +226,7 @@ bool LfgJoinAction::JoinLFG()
 
     // don't use lfg if already has group
     if (isLFG && group)
-        return false;
+        { BotWindow::Add(BotWindow::LfgNoChange); return false; }
 
     needMembers = uint8(grouperType) - 1;
 
@@ -227,15 +234,15 @@ bool LfgJoinAction::JoinLFG()
     if (isLFM && group)
     {
         if (group->IsFull())
-            return false;
+            { BotWindow::Add(BotWindow::LfgNoChange); return false; }
 
         if (ai->GetGroupMaster() != bot)
-            return false;
+            { BotWindow::Add(BotWindow::LfgNoChange); return false; }
 
         uint32 memberCount = group->GetMembersCount();
 
         if (memberCount >= uint8(grouperType))
-            return false;
+            { BotWindow::Add(BotWindow::LfgNoChange); return false; }
 
         needMembers = uint8(grouperType) - memberCount;
     }
@@ -764,7 +771,10 @@ bool LfgJoinAction::JoinLFG()
     }
     
     if (!joinedLFG)
+    {
+        BotWindow::Add(BotWindow::LfgNoMatch);
         return false;
+    }
 
     // set comment
     BotRoles botRoles = AiFactory::GetPlayerRoles(bot);

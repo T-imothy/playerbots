@@ -33,6 +33,8 @@ namespace ai
 
     class CastRandomSpellAction : public ListSpellsAction
     {
+        // Only a cursor survives a yield. No live item, target or spell pointers.
+        uint32 nextEnchant = 0;
     public:
         CastRandomSpellAction(PlayerbotAI* ai, std::string name = "cast random spell") : ListSpellsAction(ai, name) {}
 
@@ -95,7 +97,7 @@ namespace ai
     {
     public:
         EnchantRandomItemAction(PlayerbotAI* ai) : CastRandomSpellAction(ai, "enchant random item") {}
-        virtual bool isUseful() override { return ai->HasSkill(SKILL_ENCHANTING); }
+        virtual bool isUseful() override { return !bot->IsInCombat() && !bot->IsBeingTeleported() && ai->HasSkill(SKILL_ENCHANTING); }
 
         virtual bool AcceptSpell(const SpellEntry* pSpellInfo) override
         {

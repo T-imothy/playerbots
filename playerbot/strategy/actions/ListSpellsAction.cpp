@@ -1,3 +1,4 @@
+#include <mutex>
 
 #include "playerbot/playerbot.h"
 #include "ListSpellsAction.h"
@@ -55,28 +56,33 @@ bool CompareSpells(std::pair<uint32, std::string>& s1, std::pair<uint32, std::st
 
 std::list<std::pair<uint32, std::string> > ListSpellsAction::GetSpellList(std::string filter)
 {    
-    if (skillSpells.empty())
-    {
-        for (uint32 j = 0; j < sSkillLineAbilityStore.GetNumRows(); ++j)
+    // Shared by different map workers. Publish once, then only use non-inserting lookups.
+    static std::once_flag referenceData;
+    std::call_once(referenceData, [] {
+        if (skillSpells.empty())
         {
-            SkillLineAbilityEntry const* skillLine = sSkillLineAbilityStore.LookupEntry(j);
-            if (skillLine)
-                skillSpells[skillLine->spellId] = skillLine;
-        }
-    }
-
-    if (vendorItems.empty())
-    {
-        auto results = WorldDatabase.PQuery("SELECT item FROM npc_vendor where maxcount = 0");
-        if (results)
-        {
-            do
+            for (uint32 j = 0; j < sSkillLineAbilityStore.GetNumRows(); ++j)
             {
-                Field* fields = results->Fetch();
-                vendorItems.insert(fields[0].GetUInt32());
-            } while (results->NextRow());
+                SkillLineAbilityEntry const* skillLine = sSkillLineAbilityStore.LookupEntry(j);
+                if (skillLine)
+                    skillSpells[skillLine->spellId] = skillLine;
+            }
         }
-    }
+
+        if (vendorItems.empty())
+        {
+            auto results = WorldDatabase.PQuery("SELECT item FROM npc_vendor where maxcount = 0");
+            if (results)
+            {
+                do
+                {
+                    Field* fields = results->Fetch();
+                    vendorItems.insert(fields[0].GetUInt32());
+                } while (results->NextRow());
+            }
+        }
+
+    });
 
     std::ostringstream posOut;
     std::ostringstream negOut;
@@ -134,7 +140,8 @@ std::list<std::pair<uint32, std::string> > ListSpellsAction::GetSpellList(std::s
         if (!pSpellInfo)
             continue;
 
-        SkillLineAbilityEntry const* skillLine = skillSpells[spellId];
+        auto const skillEntry = skillSpells.find(spellId);
+        SkillLineAbilityEntry const* skillLine = skillEntry == skillSpells.end() ? nullptr : skillEntry->second;
         if (skill != SKILL_NONE && (!skillLine || skillLine->skillId != skill))
             continue;
 

@@ -1,3 +1,4 @@
+#include "playerbot/BotWindow.h"
 #include "playerbot/playerbot.h"
 #include "PlayerbotDiagnostics.h"
 
@@ -265,6 +266,8 @@ void PlayerbotDiagnostics::Flush(const PlayerbotManagerSnapshot& snapshot)
     const uint64 maxManagerUs = Take(managerMaxDurationUs);
 
     const std::string timestamp = sPlayerbotAIConfig.GetTimestampStr();
+    sPlayerbotAIConfig.log(sPlayerbotAIConfig.diagnosticsLogFile,
+        "%s PB_DIAG_WORK%s", timestamp.c_str(), BotWindow::Summary().c_str());
     sPlayerbotAIConfig.log(sPlayerbotAIConfig.diagnosticsLogFile,
         "%s PB_DIAG_STATE interval_ms=%llu bots_online=%u bots_target=%u bots_available=%u bots_active=%u real_players=%u activity_pct=%u private_mb=%.2f world_diff_ms=%u world_avg_ms=%u world_max_ms=%u maps=%u",
         timestamp.c_str(), static_cast<unsigned long long>(intervalMs), snapshot.botsOnline, snapshot.botsTarget,

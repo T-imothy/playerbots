@@ -1,6 +1,7 @@
 #include "Config/Config.h"
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotWindow.h"
 #include "BotIncidentHistory.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PlayerbotDiagnostics.h"
@@ -4139,10 +4140,29 @@ std::string RandomPlayerbotMgr::GetEventData(uint32 bot, const std::string& even
 uint32 RandomPlayerbotMgr::SetEventValue(uint32 bot, const std::string& event, uint32 value, uint32 validIn, const std::string& data)
 {
     std::lock_guard<std::recursive_mutex> cacheGuard(eventCacheLock);
+    const uint32 now = static_cast<uint32>(time(nullptr));
+    static const bool skipDuplicates = sConfig.GetBoolDefault("Playerbot.SkipDuplicateTimers", true);
+    // Only idempotent background timers. A new second refreshes expiry.
+    // Never suppress a delete, login, persistent choice or ownership change.
+    if (skipDuplicates && value && bot && (event == "update" || event == "change_strategy" ||
+            event == "teleport" || event == "randomize"))
+    {
+        auto const events = eventCache.find(bot);
+        if (events != eventCache.end())
+        {
+            auto const old = events->second.find(event);
+            if (old != events->second.end() && old->second.lastChangeTime == now &&
+                old->second.value == value && old->second.validIn == validIn && old->second.data == data)
+            {
+                BotWindow::Add(BotWindow::EventDuplicate);
+                return value;
+            }
+        }
+    }
+    BotWindow::Add(value ? BotWindow::EventWrite : BotWindow::EventDelete);
     std::string sqlEvent = event, sqlData = data;
     CharacterDatabase.escape_string(sqlEvent);
     CharacterDatabase.escape_string(sqlData);
-    const uint32 now = static_cast<uint32>(time(nullptr));
     if (value)
     {
         CharacterDatabase.PExecute(

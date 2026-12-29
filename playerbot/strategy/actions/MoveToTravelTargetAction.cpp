@@ -13,6 +13,9 @@ using namespace ai;
 
 bool MoveToTravelTargetAction::Execute(Event& event)
 {
+    // The action may have been queued before combat or a transfer began.
+    if (!bot->IsInWorld() || bot->IsBeingTeleported() || bot->IsInCombat() || !bot->IsAlive())
+        return false;
     TravelTarget* target = AI_VALUE(TravelTarget*, "travel target");
 
     if (target->GetStatus() == TravelStatus::TRAVEL_STATUS_READY)
