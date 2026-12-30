@@ -263,6 +263,12 @@ bool CheckMountStateAction::Execute(Event& event)
     return false;
 }
 
+bool CheckMountStateAction::CanDelayMount() const
+{
+    return !bot->IsMounted() && !bot->IsInCombat() && !bot->GetGroup() && !bot->isRealPlayer() &&
+        !bot->InBattleGround() && !bot->GetInstanceId() && !ai->HasRealPlayerMaster();
+}
+
 bool CheckMountStateAction::isUseful()
 {
     // do not use on vehicle
@@ -279,6 +285,11 @@ bool CheckMountStateAction::isUseful()
     // spell casts from movement and shapeshift changes during a mount check.
     if (!bot->IsMounted() && (bot->GetTransport() || bot->IsNonMeleeSpellCasted(false, false, true)))
         return false;
+
+    if (retryMountAt && retryMap == bot->GetMapId() && CanDelayMount() &&
+        int32(retryMountAt - WorldTimer::getMSTime()) > 0)
+        return false;
+    retryMountAt = 0;
 
     bool isOutdoor = bot->GetMap()->GetTerrain()->IsOutdoors(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     if (!isOutdoor)
@@ -547,6 +558,11 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
         }
     }
 
+    if (CanDelayMount())
+    {
+        retryMap = bot->GetMapId();
+        retryMountAt = WorldTimer::getMSTime() + 5000;
+    }
     return false;
 }
 

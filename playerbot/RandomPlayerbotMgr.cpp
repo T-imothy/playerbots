@@ -1,6 +1,7 @@
 #include "Config/Config.h"
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotAreaIndex.h"
 #include "playerbot/BotWindow.h"
 #include "BotIncidentHistory.h"
 #include "playerbot/PlayerbotAIConfig.h"
@@ -347,6 +348,49 @@ RandomPlayerbotMgr::RandomPlayerbotMgr()
         const auto eventLoadStart = std::chrono::steady_clock::now();
         sLog.outString("Loading saved random-bot events...");
         const std::vector<uint32>& availableBots = GetBots();
+        // One read per bounded group instead of one network round trip per character.
+        // Missing rows and failed reads still take the original per-bot load path.
+        if (sConfig.GetBoolDefault("Playerbot.BatchStartupEvents", true))
+        {
+            std::lock_guard<std::recursive_mutex> guard(eventCacheLock);
+            size_t total = 0;
+            for (size_t first = 0; first < availableBots.size(); first += 256)
+            {
+                std::string ids;
+                size_t const end = std::min(first + 256, availableBots.size());
+                for (size_t i = first; i < end; ++i)
+                {
+                    uint32 id = availableBots[i];
+                    if (!id || loadedEventBots.count(id)) continue;
+                    if (!ids.empty()) ids += ',';
+                    ids += std::to_string(id);
+                }
+                if (ids.empty()) continue;
+                std::string sql = "SELECT bot, `event`, `value`, `time`, validIn, `data` "
+                    "FROM ai_playerbot_random_bots WHERE owner = 0 AND bot IN (" + ids + ")";
+                const auto begin = std::chrono::steady_clock::now();
+                auto results = CharacterDatabase.Query(sql.c_str());
+                if (!results) continue;
+                uint32 count = 0;
+                do
+                {
+                    Field* row = results->Fetch();
+                    uint32 id = row[0].GetUInt32();
+                    CachedEvent event;
+                    event.value = row[2].GetUInt32();
+                    event.lastChangeTime = row[3].GetUInt32();
+                    event.validIn = row[4].GetUInt32();
+                    event.data = row[5].GetString();
+                    eventCache[id][row[1].GetString()] = std::move(event);
+                    loadedEventBots.insert(id);
+                    ++count;
+                } while (results->NextRow());
+                total += count;
+                sPlayerbotDiagnostics.RecordEventCacheLoad(count, std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - begin).count());
+            }
+            sLog.outPerformance("BOT_EVENT_PREFETCH rows=%u bots=%u", uint32(total), uint32(loadedEventBots.size()));
+        }
         uint32 eventsLoaded = 0;
         auto lastEventProgress = eventLoadStart;
 
@@ -1084,6 +1128,13 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
     if (processMs >= 50)
         sLog.outPerformance("SLOW_BOT_MANAGER_PROCESS elapsed=%u ms scans=%u calls=%u peak_bot_ms=%u peak_bot=%u", processMs, diagnosticsProcessScans, diagnosticsProcessCalls, slowestProcessMs, slowestProcessBot);
 
+    // Measure readiness separately from the server's listening socket.
+    static bool populationLogged = false;
+    if (!populationLogged && maxAllowedBotCount && onlineBotCount >= maxAllowedBotCount)
+    {
+        populationLogged = true;
+        sLog.outPerformance("BOT_POPULATION_READY online=%u target=%u", onlineBotCount, maxAllowedBotCount);
+    }
     uint32 maxLogins = sPlayerbotAIConfig.randomBotsMaxLoginsPerInterval;
 
     // A submitted login does not enter playerBots until its query holder has
@@ -3348,11 +3399,25 @@ bool RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation> 
     return false;
 }
 
+namespace
+{
+class StartupLocation final : public WorldPosition
+{
+public:
+    explicit StartupLocation(WorldLocation const& loc) : WorldPosition(loc) {}
+    uint16 getAreaFlag() const override
+    {
+        return BotStartup::AreaIndex::lookup(getMapId(), getX(), getY(), getZ(),
+            [this] { return WorldPosition::getAreaFlag(); });
+    }
+};
+}
+
 std::vector<std::pair<uint32, uint32>> RandomPlayerbotMgr::RpgLocationsNear(WorldLocation pos, const std::map<uint32, std::map<uint32, std::vector<std::string>>>& areaNames, uint32 radius)
 {
     std::vector<std::pair<uint32, uint32>> results;
     float minDist = FLT_MAX;
-    WorldPosition areaPos(pos);
+    StartupLocation areaPos(pos);
     std::string hasZone = "-", wantZone = areaPos.getAreaName(true, true);
 
     for (uint32 level = 1; level < sPlayerbotAIConfig.randomBotMaxLevel + 1; level++)
@@ -3360,9 +3425,9 @@ std::vector<std::pair<uint32, uint32>> RandomPlayerbotMgr::RpgLocationsNear(Worl
         for (uint32 r = 1; r < MAX_RACES; r++)
         {
             uint32 i = 0;
-            for (auto p : rpgLocsCacheLevel[r][level])
+            for (auto const& p : rpgLocsCacheLevel[r][level])
             {
-                std::string currentZone = areaNames.at(level).at(r)[i];
+                const std::string& currentZone = areaNames.at(level).at(r)[i];
                 i++;
 
                 if (currentZone != wantZone && hasZone == wantZone) //If we already have the right id but this location isn't in the right id. Skip it.
@@ -3371,7 +3436,7 @@ std::vector<std::pair<uint32, uint32>> RandomPlayerbotMgr::RpgLocationsNear(Worl
                 if (currentZone == wantZone && hasZone != wantZone) //If this is the first spot with a good area id use this now.
                     minDist = FLT_MAX;
 
-                float dist = WorldPosition(pos).fDist(p);
+                float dist = areaPos.fDist(p);
 
                 if (dist > radius || dist > minDist)
                     continue;
@@ -3514,9 +3579,9 @@ void RandomPlayerbotMgr::PrepareTeleportCache()
     {
         for (uint32 r = 1; r < MAX_RACES; r++)
         {
-            for (auto p : rpgLocsCacheLevel[r][level])
+            for (auto const& p : rpgLocsCacheLevel[r][level])
             {
-                areaNames[level][r].push_back(WorldPosition(p).getAreaName(true, true));
+                areaNames[level][r].push_back(StartupLocation(p).getAreaName(true, true));
                 reportProgress("area names", ++areaDone, areaTotal);
             }
         }
@@ -3545,8 +3610,10 @@ void RandomPlayerbotMgr::PrepareTeleportCache()
 
         const SpellEntry* pSpellInfo = sServerFacade.LookupSpellInfo(data->spellcaster.spellId);
 
-        if (pSpellInfo->EffectTriggerSpell[0])
+        if (pSpellInfo && pSpellInfo->EffectTriggerSpell[0])
             pSpellInfo = sServerFacade.LookupSpellInfo(pSpellInfo->EffectTriggerSpell[0]);
+        if (!pSpellInfo)
+            continue;
 
         if (pSpellInfo->Effect[0] != SPELL_EFFECT_TELEPORT_UNITS && pSpellInfo->Effect[1] != SPELL_EFFECT_TELEPORT_UNITS && pSpellInfo->Effect[2] != SPELL_EFFECT_TELEPORT_UNITS)
             continue;

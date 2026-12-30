@@ -1,6 +1,7 @@
 
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/playerbot.h"
+#include "playerbot/BotAreaIndex.h"
 #include "RandomPlayerbotFactory.h"
 #include "Accounts/AccountMgr.h"
 #include "playerbot/PlayerbotFactory.h"
@@ -891,6 +892,11 @@ bool PlayerbotAIConfig::Initialize()
         nm[0] = toupper(nm[0]);
     }
 
+    const uint32 terrainOptions = (sConfig.GetBoolDefault("vmap.enableLOS", true) ? 1u : 0u) |
+        (sConfig.GetBoolDefault("vmap.enableHeight", true) ? 2u : 0u) |
+        (sConfig.GetBoolDefault("vmap.enableIndoorCheck", true) ? 4u : 0u);
+    BotStartup::AreaIndex areaIndex(sWorld.GetDataPath(), terrainOptions,
+        sConfig.GetBoolDefault("Playerbot.StartupAreaIndex", true));
     loadFreeAltBotAccounts();
 
     targetPosRecalcDistance = config.GetFloatDefault("AiPlayerbot.TargetPosRecalcDistance", 0.1f),
@@ -918,6 +924,9 @@ bool PlayerbotAIConfig::Initialize()
         sTravelMgr.LoadQuestTravelTable(autoDoQuests);
     }
 
+    bool const savedAreas = areaIndex.save();
+    sLog.outPerformance("BOT_AREA_INDEX active=%u hits=%u misses=%u saved=%u",
+        BotStartup::AreaIndex::current ? 1u : 0u, uint32(areaIndex.hits), uint32(areaIndex.misses), uint32(savedAreas));
     sLog.outString("Loading named locations...");
     sRandomPlayerbotMgr.LoadNamedLocations();
 

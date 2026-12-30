@@ -37,6 +37,9 @@ namespace ai
         float GetAttackDistance() const;
 
     private:
+        uint32 retryMountAt = 0;
+        uint32 retryMap = 0;
+        bool CanDelayMount() const;
         bool Mount(Player* requester, bool limitSpeedToGroup = false);
         bool UnMount() const;
     };
