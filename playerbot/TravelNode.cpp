@@ -1,5 +1,6 @@
 #include <unordered_set>
 #include "TravelNode.h"
+#include "playerbot/BotStartupReads.h"
 #include "playerbot/TravelMgr.h"
 
 #include <iomanip>
@@ -3699,8 +3700,12 @@ void TravelNodeMap::loadNodeStore()
                 Field* fields = result->Fetch();
                 bar.step();
 
-                TravelNode* startNode = saveNodes.find(fields[0].GetUInt32())->second;
-                TravelNode* endNode = saveNodes.find(fields[1].GetUInt32())->second;
+                auto startIt = saveNodes.find(fields[0].GetUInt32());
+                auto endIt = saveNodes.find(fields[1].GetUInt32());
+                if (startIt == saveNodes.end() || endIt == saveNodes.end())
+                    continue;
+                TravelNode* startNode = startIt->second;
+                TravelNode* endNode = endIt->second;
 
                 if (!startNode || !endNode)
                     continue;
@@ -3723,9 +3728,7 @@ void TravelNodeMap::loadNodeStore()
 
     {
         //                     0        1           2   3      4   5  6
-        std::string query = "SELECT node_id, to_node_id, nr, map_id, x, y, z FROM ai_playerbot_travelnode_path order by node_id, to_node_id, nr";
-
-        auto result = WorldDatabase.PQuery("%s", query.c_str());
+        auto result = BotStartup::StartupReads::read(true);
 
         if (result)
         {
@@ -3735,8 +3738,12 @@ void TravelNodeMap::loadNodeStore()
                 Field* fields = result->Fetch();
                 bar.step();
 
-                TravelNode* startNode = saveNodes.find(fields[0].GetUInt32())->second;
-                TravelNode* endNode = saveNodes.find(fields[1].GetUInt32())->second;
+                auto startIt = saveNodes.find(fields[0].GetUInt32());
+                auto endIt = saveNodes.find(fields[1].GetUInt32());
+                if (startIt == saveNodes.end() || endIt == saveNodes.end())
+                    continue;
+                TravelNode* startNode = startIt->second;
+                TravelNode* endNode = endIt->second;
 
                 if (!startNode || !endNode || !startNode->hasPathTo(endNode))
                     continue;
