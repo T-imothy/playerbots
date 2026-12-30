@@ -12,7 +12,25 @@
 #include <array>
 #include <atomic>
 
+#include "playerbot/RandomPlayerbotMgr.h"
+
 using namespace ai;
+
+namespace
+{
+// Reuse timed travel only for an unobserved, unattached world ghost.
+// Re-evaluate on every pass, including when a player comes online.
+bool BackgroundGhost(PlayerbotAI* ai, Player* bot, Event& event, WorldPosition const& dest)
+{
+    static const bool enabled = sConfig.GetBoolDefault("Playerbot.BoundedMaintenance", true);
+    return enabled && !event.getOwner() && !bot->isRealPlayer() && !ai->HasRealPlayerMaster() &&
+        !ai->HasActivePlayerMaster() && !bot->GetGroup() && bot->IsInWorld() && !bot->IsAlive() &&
+        bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST) && !bot->IsBeingTeleported() &&
+        !bot->GetTransport() && !bot->InBattleGround() && !bot->GetInstanceId() &&
+        bot->GetMap() && !bot->GetMap()->IsDungeon() && dest.getMapId() == bot->GetMapId() &&
+        dest.isValid() && sRandomPlayerbotMgr.GetPlayers().empty();
+}
+}
 
 #ifdef MANGOSBOT_TWO
 namespace
@@ -237,15 +255,18 @@ bool FindCorpseAction::Execute(Event& event)
     //Actual mobing part.
     bool moved = false;
 
-    if (!ai->AllowActivity(DETAILED_MOVE_ACTIVITY) && !ai->HasPlayerNearby(moveToPos))
+    if (BackgroundGhost(ai, bot, event, moveToPos) ||
+        (!ai->AllowActivity(DETAILED_MOVE_ACTIVITY) && !ai->HasPlayerNearby(moveToPos, 0.0f)))
     {
-        uint32 delay = sServerFacade.GetDistance2d(bot, corpse) / bot->GetSpeed(MOVE_RUN); //Time a bot would take to travel to it's corpse.
+        if (!(bot->GetSpeed(MOVE_RUN) > 0.0f)) return false;
+        uint32 delay = sServerFacade.GetDistance2d(bot, corpse) / bot->GetSpeed(MOVE_RUN);
         delay = std::min(delay, uint32(10 * MINUTE)); //Cap time to get to corpse at 10 minutes.
 
         if (deadTime > delay)
         {
             bot->GetMotionMaster()->Clear();
-            PlayerbotAI::TeleportSafe(bot, moveToPos.getMapId(), moveToPos.getX(), moveToPos.getY(), moveToPos.getZ(), 0);
+            if (!PlayerbotAI::TeleportSafe(bot, moveToPos.getMapId(), moveToPos.getX(), moveToPos.getY(), moveToPos.getZ(), 0))
+                return false;
             if (bot->isRealPlayer())
                 bot->SendHeartBeat();
         }
@@ -363,7 +384,21 @@ bool SpiritHealerAction::Execute(Event& event)
     shouldTeleportToGY = deadTime > uint32(10 * MINUTE);
 
     // Check if we can teleport to the graveyard when nobody is looking
-    if (!shouldTeleportToGY && !ai->AllowActivity(DETAILED_MOVE_ACTIVITY) && !ai->HasPlayerNearby(WorldPosition(grave)))
+    if (!shouldTeleportToGY && BackgroundGhost(ai, bot, event, grave))
+    {
+        // Wait out the journey instead of constructing a full long-distance
+        // navmesh route while waiting for the simulated travel time.
+        const float speed = bot->GetSpeed(MOVE_RUN);
+        if (!(speed > 0.0f)) return false;
+        const float delay = std::min(float(10 * MINUTE), grave.fDist(bot) / speed);
+        if (deadTime <= delay)
+        {
+            SetDuration(1000);
+            return true;
+        }
+        shouldTeleportToGY = true;
+    }
+    if (!shouldTeleportToGY && !ai->AllowActivity(DETAILED_MOVE_ACTIVITY) && !ai->HasPlayerNearby(WorldPosition(grave), 0.0f))
     {
         //Time a bot would take to travel to it's corpse.
         uint32 delay = sServerFacade.GetDistance2d(bot, corpse) / bot->GetSpeed(MOVE_RUN);
@@ -383,7 +418,8 @@ bool SpiritHealerAction::Execute(Event& event)
     if (shouldTeleportToGY)
     {
         bot->GetMotionMaster()->Clear();
-        PlayerbotAI::TeleportSafe(bot, grave.getMapId(), grave.getX(), grave.getY(), grave.getZ(), 0);
+        if (!PlayerbotAI::TeleportSafe(bot, grave.getMapId(), grave.getX(), grave.getY(), grave.getZ(), 0))
+            return false;
         if (bot->isRealPlayer())
             bot->SendHeartBeat();
         return true;

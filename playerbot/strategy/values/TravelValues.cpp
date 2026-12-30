@@ -1,4 +1,5 @@
 #include "playerbot/playerbot.h"
+#include "playerbot/BotAreaIndex.h"
 #include "TravelValues.h"
 #include "QuestValues.h"
 #include "SharedValueContext.h"
@@ -29,7 +30,9 @@ EntryGuidps EntryGuidpsValue::Calculate()
         eventTime += beforeArea - beforeEvent;
         if (available)
         {
-            point.FetchArea();
+            // Keep spawn/event checks live. Only the immutable terrain part is reusable.
+            point.setAreaFlag(static_cast<int16>(BotStartup::AreaIndex::lookup(point.getMapId(),
+                point.getX(), point.getY(), point.getZ(), [&] { return point.WorldPosition::getAreaFlag(); })));
             areaTime += Clock::now() - beforeArea;
             const int32 entry = static_cast<int32>(point.GetEntry());
             guidps[gameObject ? -entry : entry].push_back(point);
