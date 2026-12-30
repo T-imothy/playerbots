@@ -331,14 +331,6 @@ namespace ai
 
     bool InviteNearbyToGroupAction::Execute(Event& event)
     {
-        if (!bot->GetGroup())  //Select a random formation to copy.
-        {
-            std::vector<std::string> formations = { "melee","queue","chaos","circle","line","shield","arrow","near","far"};
-            FormationValue* value = (FormationValue*)context->GetValue<Formation*>("formation");
-            std::string newFormation = formations[urand(0, formations.size() - 1)];
-            value->Load(newFormation);
-        }
-
         std::list<ObjectGuid> nearGuids = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid> >("nearest friendly players")->Get();
         for (auto& i : nearGuids)
         {
@@ -350,11 +342,11 @@ namespace ai
             if (player == bot)
                 continue;
 
-            if (player->GetMapId() != bot->GetMapId())
+            if (!player->IsInWorld() || player->GetMap() != bot->GetMap())
                 continue;
 
 #ifdef MANGOSBOT_TWO
-            if (player->InSamePhase(bot->GetPhaseMask()))
+            if (!player->InSamePhase(bot->GetPhaseMask()))
                 continue;
 #endif
 
@@ -419,6 +411,14 @@ namespace ai
                 }
             }
 
+            // A failed search must not reshuffle the formation on every tick.
+            if (!bot->GetGroup())  //Select a random formation to copy.
+            {
+                std::vector<std::string> formations = { "melee","queue","chaos","circle","line","shield","arrow","near","far"};
+                FormationValue* value = (FormationValue*)context->GetValue<Formation*>("formation");
+                std::string newFormation = formations[urand(0, formations.size() - 1)];
+                value->Load(newFormation);
+            }
             return Invite(bot, player);
         }
 

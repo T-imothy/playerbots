@@ -1,4 +1,5 @@
 #include "WorldPosition.h"
+#include "playerbot/BotTravelWork.h"
 #include "GuidPosition.h"
 #include "playerbot/TravelMgr.h"
 #include "TravelNode.h"
@@ -882,11 +883,12 @@ std::vector<std::pair<int,int>> WorldPosition::getmGridPairs(const WorldPosition
     int uy = std::max(getmGridPair().second, secondPos.getmGridPair().second);
     int border = 1;
 
-    lx = std::min(std::max(border, lx), MAX_NUMBER_OF_GRIDS - border);
-    ly = std::min(std::max(border, ly), MAX_NUMBER_OF_GRIDS - border);
-    ux = std::min(std::max(border, ux), MAX_NUMBER_OF_GRIDS - border);
-    uy = std::min(std::max(border, uy), MAX_NUMBER_OF_GRIDS - border);
+    lx = std::min(std::max(border, lx), MAX_NUMBER_OF_GRIDS - 1 - border);
+    ly = std::min(std::max(border, ly), MAX_NUMBER_OF_GRIDS - 1 - border);
+    ux = std::min(std::max(border, ux), MAX_NUMBER_OF_GRIDS - 1 - border);
+    uy = std::min(std::max(border, uy), MAX_NUMBER_OF_GRIDS - 1 - border);
 
+    retVec.reserve((ux - lx + 3) * (uy - ly + 3));
     for (int x = lx - border; x <= ux + border; x++)
     {
         for (int y = ly - border; y <= uy + border; y++)
@@ -1003,7 +1005,8 @@ void WorldPosition::loadMapAndVMaps(const WorldPosition& secondPos, uint32 insta
 {
     for (auto& grid : getmGridPairs(secondPos))
     {
-        loadMapAndVMap(getMapId(), instanceId, grid.first, grid.second);
+        if (BotTravelWork::TilePass<MAX_NUMBER_OF_GRIDS>::needsProbe(getMapId(), instanceId, grid.first, grid.second))
+            loadMapAndVMap(getMapId(), instanceId, grid.first, grid.second);
     }
 }
 
@@ -1195,6 +1198,7 @@ std::vector<WorldPosition> WorldPosition::getPathFromPath(const std::vector<Worl
     pathfinder->setAreaCost(12, 5.0f);
     pathfinder->setAreaCost(13, 20.0f);
 
+    BotTravelWork::TilePass<MAX_NUMBER_OF_GRIDS> tiles(getMapId(), instanceId);
     //Limit the pathfinding attempts
     for (uint32 i = 0; i < maxAttempt; i++)
     {
