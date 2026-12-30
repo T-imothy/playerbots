@@ -1,6 +1,7 @@
 #pragma once
 
 #include <shared_mutex>
+#include "BotRoutes.h"
 #include "WorldPosition.h"
 #include "MotionGenerators/PathFinder.h"
 
@@ -206,8 +207,16 @@ namespace ai
         std::vector<TravelNode*> getNodeMap(bool importantOnly = false, std::vector<TravelNode*> ignoreNodes = {}, bool mapOnly = false);
 
         //Checks if it is even possible to route to this node.
-        bool hasRouteTo(TravelNode* node, bool mapOnly = false) { if (routes.empty()) for (auto mNode : getNodeMap(false, {}, mapOnly)) routes[mNode] = true; return routes.find(node) != routes.end(); };
-        uint32 getRouteSize(bool mapOnly = false) { if (routes.empty()) for (auto mNode : getNodeMap(false, {}, mapOnly)) routes[mNode] = true; return routes.size(); }
+        bool hasRouteTo(TravelNode* node, bool mapOnly = false)
+        {
+            if (routes.empty()) routes.populate(getNodeMap(false, {}, mapOnly));
+            return routes.contains(node);
+        }
+        uint32 getRouteSize(bool mapOnly = false)
+        {
+            if (routes.empty()) routes.populate(getNodeMap(false, {}, mapOnly));
+            return uint32(routes.size());
+        }
         void clearRoutes() { routes.clear(); }
 
         void print(bool printFailed = true);
@@ -223,7 +232,8 @@ namespace ai
         std::unordered_map<TravelNode*, TravelNodePath*> links;
 
         //List of nodes and if there is 'any' route possible
-        std::unordered_map<TravelNode*, bool> routes;
+        friend class TravelNodeMap;
+        BotStartup::Routes<TravelNode> routes;
 
         //This node should not be removed
         bool important = false;
