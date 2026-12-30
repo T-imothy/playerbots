@@ -23,6 +23,7 @@ enum PathType {PATHFIND_NORMAL=1,PATHFIND_INCOMPLETE=2,PATHFIND_NOPATH=4};
 struct Transport {void CalculatePassengerPosition(float& x,float&,float&){x+=1000;}};
 struct Unit {Transport* transport=nullptr;unsigned GetMapId()const{return 1;}unsigned GetInstanceId()const{return 7;}
  Transport* GetTransport()const{return transport;}};
+unsigned UnitPhaseMask(const Unit*) {return 7;}
 struct Travel {bool gethasToGen(){return false;}}sTravelNodeMap;
 struct PathFinder {bool result=true;PathType type=PATHFIND_NORMAL;PointsArray points;unsigned calls=0;
  bool calculate(Point,Point,bool force){assert(!force);++calls;return result;}
@@ -33,7 +34,7 @@ struct WorldPosition {unsigned map=1;float x=0,y=0,z=0;bool water=true,los=true;
  unsigned getMapId()const{return map;}Point getVector3()const{return{x,y,z};}
  float distance(const WorldPosition& p)const{return std::sqrt((x-p.x)*(x-p.x)+(y-p.y)*(y-p.y)+(z-p.z)*(z-p.z));}
  void CalculatePassengerOffset(Transport*){x-=1000;}
- bool isUnderWater()const{return water;}bool IsInLineOfSight(const WorldPosition&)const{return los;}
+ bool isUnderWater()const{return water;}bool IsInLineOfSight(const WorldPosition& target,float height,unsigned phase)const{assert(height==0.5f&&phase==7&&distance(target)<50);return los;}
  void loadMapAndVMaps(const WorldPosition&,unsigned)const{}
  std::vector<WorldPosition> fromPointsArray(const PointsArray& points)const{
   std::vector<WorldPosition> result;for(auto p:points)result.emplace_back(map,p.x,p.y,p.z);return result;}
