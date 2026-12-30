@@ -10,7 +10,7 @@ namespace BotWindow
 enum Index { FilteredIn, FilteredOut, Visits, Delivered, QueuePeak, DrainBusy, Retries,
     LfgUnavailable, LfgNoMatch, LfgNoChange, LfgJoined, EventWrite, EventDelete, EventDuplicate,
     EnchantYield, EnchantListUs, EnchantCheckUs, EnchantCastUs, GraveChoiceUs, GraveWalkUs,
-    GraveSaveUs, CorpseWalkUs, PathRetry, MaxIndex };
+    GraveSaveUs, CorpseWalkUs, PathRetry, LfgSubmitted, MaxIndex };
 inline std::atomic<uint64_t> counts[MaxIndex]{};
 inline void Add(Index i, uint64_t n = 1)
 {
@@ -32,7 +32,7 @@ inline std::string Summary()
         "filtered_in", "filtered_out", "visits", "delivered", "queue_peak", "drain_busy", "delayed",
         "lfg_ineligible", "lfg_no_listing", "lfg_no_change", "lfg_joined", "event_upserts", "event_deletes", "identical_skips",
         "enchant_yield", "enchant_list_peak_us", "enchant_check_peak_us", "enchant_cast_peak_us",
-        "grave_choice_peak_us", "grave_move_peak_us", "grave_save_peak_us", "corpse_move_peak_us", "path_backoff" };
+        "grave_choice_peak_us", "grave_move_peak_us", "grave_save_peak_us", "corpse_move_peak_us", "path_backoff", "lfg_submitted" };
     static_assert(sizeof(labels)/sizeof(*labels) == MaxIndex);
     std::string line;
     for (unsigned i = 0; i < MaxIndex; ++i)

@@ -1275,6 +1275,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
 
     if (sPlayerbotDiagnostics.IsFlushDue())
     {
+        auto const scanStart = std::chrono::steady_clock::now();
         PlayerbotManagerSnapshot snapshot;
         snapshot.botsOnline = GetPlayerbotsAmount();
         snapshot.botsTarget = maxAllowedBotCount;
@@ -1333,7 +1334,13 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
             snapshot.privateBytes = memory.PrivateUsage;
 #endif
 
+        auto const writeStart = std::chrono::steady_clock::now();
         sPlayerbotDiagnostics.Flush(snapshot);
+        auto const end = std::chrono::steady_clock::now();
+        auto const scanMs = std::chrono::duration_cast<std::chrono::milliseconds>(writeStart - scanStart).count();
+        auto const flushMs = std::chrono::duration_cast<std::chrono::milliseconds>(end - writeStart).count();
+        sLog.outPerformance("BOT_DIAGNOSTIC_COST bots=%u scan_ms=%u flush_ms=%u",
+            snapshot.botsOnline, uint32(scanMs), uint32(flushMs));
     }
 }
 

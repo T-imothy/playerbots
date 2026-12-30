@@ -32,10 +32,14 @@ namespace ai
     protected:
 #ifdef MANGOSBOT_ONE
         std::vector<uint64> GetRetryState();
-        std::vector<uint64> failedRetryState;
+        std::vector<uint64> listingState;
         time_t retryAfter = 0;
+        time_t planUntil = 0;
+        bool allowIdleListing = false;
+        bool submitted = false;
+        bool awaitingQueue = false;
 #endif
-        bool JoinLFG();
+        bool JoinLFG(bool probe = false);
         bool SetRoles();
 #ifdef MANGOSBOT_TWO
         LfgRoles GetRoles();

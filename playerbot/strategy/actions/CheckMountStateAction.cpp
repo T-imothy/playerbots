@@ -272,7 +272,12 @@ bool CheckMountStateAction::isUseful()
     if (bot->IsDead())
         return false;
 
-    if (!bot->IsInWorld())
+    if (!bot->IsInWorld() || bot->IsBeingTeleported() || !bot->GetMap())
+        return false;
+
+    // A pending mount needs to finish. Stopping here also protects normal
+    // spell casts from movement and shapeshift changes during a mount check.
+    if (!bot->IsMounted() && (bot->GetTransport() || bot->IsNonMeleeSpellCasted(false, false, true)))
         return false;
 
     bool isOutdoor = bot->GetMap()->GetTerrain()->IsOutdoors(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
@@ -462,7 +467,14 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
 
     for (auto& mount : mountList)
     {
-        if (mount.GetSpeed(canFly) > maxSpeed)
+        if (!mount.GetSpeed(canFly) || mount.GetSpeed(canFly) > maxSpeed)
+            continue;
+
+        // Do not stop, dismount or cancel a form for an unusable candidate.
+        if (!mount.IsValidLocation(bot))
+            continue;
+        if (mount.IsItem() ? (!mount.GetItemProto() || !bot->GetItemByEntry(mount.GetItemProto()->ItemId))
+                           : !ai->HasSpell(mount.GetSpellId()))
             continue;
 
         if (currentSpeed > maxSpeed)
@@ -491,32 +503,12 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
         }
 
         ai->RemoveShapeshift();
-
-        bool wasMoving = sServerFacade.isMoving(bot);
-
-        if (wasMoving)
-        {
+        if (sServerFacade.isMoving(bot))
             ai->StopMoving();
-        }
 
         bool didMount = false;
-
-        if (!mount.IsValidLocation(bot))
-        {
-            if (ai->HasStrategy("debug mount", BotState::BOT_STATE_NON_COMBAT))
-                ai->TellPlayerNoFacing(requester, "Bot can not use this mount here.", PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
-            continue;
-        }
-
         if (mount.IsItem())
         {
-            if (!bot->GetItemByEntry(mount.GetItemProto()->ItemId))
-            {
-                if (ai->HasStrategy("debug mount", BotState::BOT_STATE_NON_COMBAT))
-                    ai->TellPlayerNoFacing(requester, "Bot does not have this mount.", PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
-                continue;
-            }
-
             if (UseItem(requester, mount.GetItemProto()->ItemId))
             {
                 SetDuration(3000U); // 3s
@@ -530,12 +522,6 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
         }
         else
         {
-            if (!ai->HasSpell(mount.GetSpellId()))
-            {
-                if (ai->HasStrategy("debug mount", BotState::BOT_STATE_NON_COMBAT))
-                    ai->TellPlayerNoFacing(requester, "Bot does not have this mount spell.", PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
-                continue;
-            }
             uint32 castDuration;
             if (ai->CastSpell(mount.GetSpellId(), bot, nullptr, true, &castDuration))
             {
@@ -552,12 +538,8 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
 
         if (didMount)
         {
-            if (wasMoving)
-            {
-                ai->HandleCommand(CHAT_MSG_WHISPER, "queue do check mount state", *bot);
-                ai->TellDebug(requester, "was moving trying to mount again.", "debug mount");
-            }
-
+            // The action already holds its cast duration. A queued duplicate
+            // would re-enter the mount check after a successful cast.
             if (ai->HasStrategy("debug mount", BotState::BOT_STATE_NON_COMBAT))
                 ai->TellPlayerNoFacing(requester, "Mounting.");
 

@@ -18,12 +18,14 @@ bool LfgJoinAction::Execute(Event& event)
     }
     bool const joined = JoinLFG();
 #ifdef MANGOSBOT_ONE
-    // No eligible listing is normal while travelling. Retry when circumstances
-    // change, or after a short interval, rather than every decision tick.
-    if (joined) BotWindow::Add(BotWindow::LfgJoined);
-    retryAfter = joined ? 0 : time(nullptr) + 15;
-    if (!joined)
-        failedRetryState = GetRetryState();
+    // The queue accepts requests asynchronously. A submitted request does
+    // not mean that a party was formed, or even that the queue accepted it.
+    planUntil = 0;
+    submitted = joined;
+    awaitingQueue = joined && !bot->GetSession()->m_lfgInfo.queued;
+    retryAfter = time(nullptr) + 15;
+    if (joined)
+        BotWindow::Add(BotWindow::LfgSubmitted);
 #endif
     return joined;
 }
@@ -104,7 +106,7 @@ bool LfgJoinAction::SetRoles()
     return true;
 }
 
-bool LfgJoinAction::JoinLFG()
+bool LfgJoinAction::JoinLFG(bool probe)
 {
 #ifdef MANGOSBOT_ZERO
     //ItemCountByQuality visitor;
@@ -273,14 +275,6 @@ bool LfgJoinAction::JoinLFG()
         }
     }
 
-    /*AreaTableEntry const* areaEntry = GetAreaEntryByAreaID(bot->GetZoneId());
-    // check if area has no parent zone
-    if (areaEntry && !areaEntry->zone)
-    {
-        zoneLFG = areaEntry->ID;
-        zoneName = areaEntry->area_name[0];
-    }*/
-
     // only use lfg zone if current quest leads there
     if (questZoneLFG)
     {
@@ -313,6 +307,7 @@ bool LfgJoinAction::JoinLFG()
         {
             lfgType = LFG_TYPE_QUEST;
             lfgName = questName;
+            if (probe) return true;
             WorldPacket p;
             uint32 temp = questLFG | (lfgType << 24);
             p << temp;
@@ -321,7 +316,7 @@ bool LfgJoinAction::JoinLFG()
             joinedLFG = true;
         }
         // lfm for current quest zone or just current zone
-        else if (zoneLFG && (questZoneLFG || (status >= TravelStatus::TRAVEL_STATUS_COOLDOWN || state >= TravelState::TRAVEL_STATE_TRAVEL_HAND_IN_QUEST || (state == TravelState::TRAVEL_STATE_IDLE && !urand(0, 4)))))
+        else if (zoneLFG && (questZoneLFG || (status >= TravelStatus::TRAVEL_STATUS_COOLDOWN || state >= TravelState::TRAVEL_STATE_TRAVEL_HAND_IN_QUEST || (state == TravelState::TRAVEL_STATE_IDLE && allowIdleListing))))
         {
             for (uint32 i = 0; i < sLFGDungeonStore.GetNumRows(); ++i)
             {
@@ -338,10 +333,11 @@ bool LfgJoinAction::JoinLFG()
                         continue;
 
                     // check by zone name...
-                    if (dungeon->name[0] == zoneName)
+                    if (dungeon->type == LFG_TYPE_ZONE && dungeon->name[0] && dungeon->name[0] == zoneName)
                     {
                         lfgType = LFG_TYPE_ZONE;
                         lfgName = zoneName;
+                        if (probe) return true;
                         WorldPacket p;
                         uint32 temp = dungeon->ID | (lfgType << 24);
                         p << temp;
@@ -353,8 +349,8 @@ bool LfgJoinAction::JoinLFG()
                 }
             }
         }
-        // lfm for random dungeon if nothing else to do
-        else if (status >= TravelStatus::TRAVEL_STATUS_COOLDOWN || state >= TravelState::TRAVEL_STATE_TRAVEL_HAND_IN_QUEST || (state == TravelState::TRAVEL_STATE_IDLE && !urand(0, 4)))
+        // A zone can have no eligible DBC entry. Keep the normal dungeon fallback.
+        if (!joinedLFG && (status >= TravelStatus::TRAVEL_STATUS_COOLDOWN || state >= TravelState::TRAVEL_STATE_TRAVEL_HAND_IN_QUEST || (state == TravelState::TRAVEL_STATE_IDLE && allowIdleListing)))
         {
             std::vector<uint32> dungeons;
             for (uint32 i = 0; i < sLFGDungeonStore.GetNumRows(); ++i)
@@ -381,6 +377,7 @@ bool LfgJoinAction::JoinLFG()
             }
             if (!dungeons.empty())
             {
+                if (probe) return true;
                 uint32 dungeonId = dungeons[urand(0, dungeons.size() - 1)];
                 if (LFGDungeonEntry const* dungeon = sLFGDungeonStore.LookupEntry(dungeonId))
                 {
@@ -402,7 +399,7 @@ bool LfgJoinAction::JoinLFG()
             if (target->GetDestination() && typeid(*target->GetDestination()) == typeid(BossTravelDestination))
             {
                 WorldPosition* location = target->GetPosition();
-                uint32 targetAreaFlag = GetAreaFlagByMapId(location->mapid);
+                uint32 targetAreaFlag = location ? GetAreaFlagByMapId(location->mapid) : 0;
                 if (targetAreaFlag)
                 {
                     AreaTableEntry const* areaEntry = GetAreaEntryByAreaFlagAndMap(targetAreaFlag, location->mapid);
@@ -433,10 +430,11 @@ bool LfgJoinAction::JoinLFG()
                                         continue;
 
                                     // check by zone name, doesn't work for some dungeons
-                                    if (dungeon->name[0] == areaEntry->area_name[0])
+                                    if (dungeon->name[0] && areaEntry->area_name[0] && std::string_view(dungeon->name[0]) == areaEntry->area_name[0])
                                     {
                                         lfgType = LFG_TYPE_DUNGEON;
                                         lfgName = dungeon->name[0];
+                                        if (probe) return true;
                                         WorldPacket p;
                                         uint32 temp = dungeon->ID | (lfgType << 24);
                                         p << temp;
@@ -447,12 +445,11 @@ bool LfgJoinAction::JoinLFG()
                                         std::vector<uint32> player_dungeons = sRandomPlayerbotMgr.LfgDungeons[bot->GetTeam()];
                                         if (!player_dungeons.empty())
                                         {
-                                            for (std::vector<uint32>::iterator i = player_dungeons.begin(); i != player_dungeons.end(); ++i)
+                                            for (uint32 request : player_dungeons)
                                             {
-                                                uint32 zoneId = 0;
-                                                uint32 entry = (*i & 0xFFFF);
-                                                uint32 type = ((*i >> 8) & 0xFFFF);
-                                                zoneId = ((*i >> 16) & 0xFFFF);
+                                                uint32 const zoneId = request >> 16;
+                                                uint32 const entry = request & 0xFF;
+                                                uint32 const type = (request >> 8) & 0xFF;
 
                                                 // only lfg
                                                 if (type != 0)
@@ -564,6 +561,7 @@ bool LfgJoinAction::JoinLFG()
 
                     lfgType = LFG_TYPE_DUNGEON;
                     lfgName = player_dungeon->name[0];
+                    if (probe) return true;
                     WorldPacket p;
                     uint32 temp = player_dungeon->ID | (lfgType << 24);
                     p << temp;
@@ -583,6 +581,7 @@ bool LfgJoinAction::JoinLFG()
         {
             lfgType = LFG_TYPE_QUEST;
             lfgName = questName;
+            if (probe) return true;
             WorldPacket p;
             p << uint32(0); // lfg slot
             uint32 temp = questLFG | (lfgType << 24);
@@ -592,7 +591,7 @@ bool LfgJoinAction::JoinLFG()
             joinedLFG = true;
         }
         // lfg slot 2 for current quest zone or just current zone
-        if (zoneLFG && (questZoneLFG || (status >= TravelStatus::TRAVEL_STATUS_COOLDOWN || state >= TravelState::TRAVEL_STATE_TRAVEL_HAND_IN_QUEST || (state == TravelState::TRAVEL_STATE_IDLE && !urand(0, 4))))) // use second lfg slot for zone lfg
+        if (zoneLFG && (questZoneLFG || (status >= TravelStatus::TRAVEL_STATUS_COOLDOWN || state >= TravelState::TRAVEL_STATE_TRAVEL_HAND_IN_QUEST || (state == TravelState::TRAVEL_STATE_IDLE && allowIdleListing)))) // use second lfg slot for zone lfg
         {
             for (uint32 i = 0; i < sLFGDungeonStore.GetNumRows(); ++i)
             {
@@ -610,10 +609,11 @@ bool LfgJoinAction::JoinLFG()
                         continue;
 
                     // check by zone name...
-                    if (dungeon->name[0] == zoneName)
+                    if (dungeon->type == LFG_TYPE_ZONE && dungeon->name[0] && dungeon->name[0] == zoneName)
                     {
                         lfgType = LFG_TYPE_ZONE;
                         lfgName = zoneName;
+                        if (probe) return true;
                         WorldPacket p;
                         p << uint32(1); // lfg slot
                         uint32 temp = dungeon->ID | (lfgType << 24);
@@ -686,6 +686,7 @@ bool LfgJoinAction::JoinLFG()
 
                     lfgType = LFG_TYPE_DUNGEON;
                     lfgName = player_dungeon->name[0];
+                    if (probe) return true;
                     WorldPacket p;
                     p << uint32(2); // lfg slot
                     uint32 temp = player_dungeon->ID | (lfgType << 24);
@@ -699,7 +700,7 @@ bool LfgJoinAction::JoinLFG()
             }
         }
         // lfg slot 3 for random dungeon if not very busy
-        else if (status >= TravelStatus::TRAVEL_STATUS_COOLDOWN || state >= TravelState::TRAVEL_STATE_TRAVEL_HAND_IN_QUEST || (state == TravelState::TRAVEL_STATE_IDLE && !urand(0, 4)))
+        else if (status >= TravelStatus::TRAVEL_STATUS_COOLDOWN || state >= TravelState::TRAVEL_STATE_TRAVEL_HAND_IN_QUEST || (state == TravelState::TRAVEL_STATE_IDLE && allowIdleListing))
         {
             std::vector<uint32> dungeons;
             for (uint32 i = 0; i < sLFGDungeonStore.GetNumRows(); ++i)
@@ -726,6 +727,7 @@ bool LfgJoinAction::JoinLFG()
             }
             if (!dungeons.empty())
             {
+                if (probe) return true;
                 uint32 dungeonId = dungeons[urand(0, dungeons.size() - 1)];
                 if (LFGDungeonEntry const* dungeon = sLFGDungeonStore.LookupEntry(dungeonId))
                 {
@@ -738,32 +740,6 @@ bool LfgJoinAction::JoinLFG()
                     bot->GetSession()->HandleSetLfgOpcode(p);
                     bot->GetSession()->HandleLfgClearAutoJoinOpcode(p);
 
-                    // set auto invite if real players in queue
-                    /*vector<uint32> player_dungeons = sRandomPlayerbotMgr.LfgDungeons[bot->GetTeam()];
-                    if (!player_dungeons.empty())
-                    {
-                        for (std::vector<uint32>::iterator i = player_dungeons.begin(); i != player_dungeons.end(); ++i)
-                        {
-                            uint32 zoneId = 0;
-                            uint32 entry = (*i & 0xFFFF) & 0xFF;
-                            uint32 type = ((*i & 0xFFFF) >> 8);
-                            zoneId = (*i >> 16) & 0xFFFF;
-
-                            // join only if in current zone
-                            if (bot->GetZoneId() != zoneId)
-                                continue;
-
-                            // members queue only if player is lfm, not lfg
-                            if (type != 1)
-                                continue;
-
-                            if (LFGDungeonEntry const* player_dungeon = sLFGDungeonStore.LookupEntry(entry))
-                            {
-                                if (player_dungeon->ID == dungeon->ID)
-                                    bot->GetSession()->HandleLfgSetAutoJoinOpcode(p);
-                            }
-                        }
-                    }*/
                     joinedLFG = true;
                 }
             }
@@ -1182,6 +1158,9 @@ std::vector<uint64> LfgJoinAction::GetRetryState()
         target ? uint64(target->GetTravelState()) : 0,
         target ? uint64(target->GetStatus()) : 0,
         target ? uint64(target->GetEntry()) : 0};
+    auto* quest = target ? dynamic_cast<QuestTravelDestination*>(target->GetDestination()) : nullptr;
+    state.push_back(quest ? quest->GetQuestId() : 0);
+    state.push_back(bot->IsTaxiFlying());
     // New human LFG requests invalidate the delay immediately.
     for (uint32 request : sRandomPlayerbotMgr.LfgDungeons[bot->GetTeam()])
         state.push_back(request);
@@ -1255,31 +1234,46 @@ bool LfgJoinAction::isUseful()
         return false;
 #endif
 #ifdef MANGOSBOT_ONE
-    if (retryAfter > time(nullptr) && failedRetryState == GetRetryState())
-        return false;
-    // Mirror JoinLFG's stable eligibility rules before scheduling the action.
+    // Only an eligible autonomous party leader can advertise for members.
     GrouperType const grouperType = ai->GetGrouperType();
     Group* group = bot->GetGroup();
-    if (grouperType == GrouperType::SOLO ||
+    if (!bot->GetSession() || grouperType == GrouperType::SOLO ||
         (grouperType == GrouperType::MEMBER && group))
         return false;
-    if (grouperType >= GrouperType::LEADER_2 && group &&
-        (group->IsFull() || ai->GetGroupMaster() != bot ||
-         group->GetMembersCount() >= uint8(grouperType)))
+    if (group && (group->IsBattleGroup() || group->IsRaidGroup() || group->IsFull() ||
+        !group->IsLeader(bot->GetObjectGuid()) || ai->GetGroupMaster() != bot ||
+        group->GetMembersCount() >= uint8(grouperType)))
         return false;
-    /* todo: Fix with new system
-    bool isLFG = false;
-    bool isLFM = false;
-    for (int i = 0; i < MAX_LOOKING_FOR_GROUP_SLOT; ++i)
-        if (!bot->m_lookingForGroup.group[i].empty())
-            isLFG = true;
 
-    if (!bot->m_lookingForGroup.more.empty())
-        isLFM = true;
+    bool const queued = bot->GetSession()->m_lfgInfo.queued;
+    if (awaitingQueue && queued)
+    {
+        BotWindow::Add(BotWindow::LfgJoined);
+        awaitingQueue = false;
+    }
 
-    if ((isLFG || isLFM) && sRandomPlayerbotMgr.LfgDungeons[bot->GetTeam()].empty())
+    auto const state = GetRetryState();
+    time_t const now = time(nullptr);
+    if (state == listingState)
+    {
+        if ((submitted && queued) || now < retryAfter)
+            return false;
+        if (now < planUntil)
+            return true;
+    }
+
+    listingState = state;
+    planUntil = retryAfter = 0;
+    submitted = false;
+    allowIdleListing = !urand(0, 4);
+    // Probe the same level, faction, travel and listing rules before scheduling.
+    // Never emit an opcode or report a failed execution for "no listing".
+    if (!JoinLFG(true))
+    {
+        retryAfter = now + 60;
         return false;
-        */
+    }
+    planUntil = now + 2;
 #endif
 #ifdef MANGOSBOT_TWO
     if (sRandomPlayerbotMgr.LfgDungeons[bot->GetTeam()].empty())
