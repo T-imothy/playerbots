@@ -1,5 +1,6 @@
 #include <unordered_set>
 #include "TravelNode.h"
+#include "playerbot/BotTravelWork.h"
 #include "playerbot/BotStartupReads.h"
 #include "playerbot/TravelMgr.h"
 
@@ -1662,7 +1663,7 @@ TravelNodeRoute TravelNodeMap::getRoute(TravelNode* start, TravelNode* goal, Uni
 
     float f, g, h;
 
-    std::vector<TravelNodeStub*> open, closed;
+    BotTravelWork::Frontier<TravelNodeStub> open;
 
     std::vector<TravelNode*> portNodes;
 
@@ -1715,8 +1716,7 @@ TravelNodeRoute TravelNodeMap::getRoute(TravelNode* start, TravelNode* goal, Uni
                     childNode->m_h = childNode->dataNode->fDist(goal) / unitSpeed;
                     childNode->m_f = childNode->m_g + childNode->m_h;
 
-                    open.push_back(childNode);
-                    childNode->open = true;
+                    open.push(childNode);
                     portNodes.push_back(portNode);
                 }
             }
@@ -1766,35 +1766,22 @@ TravelNodeRoute TravelNodeMap::getRoute(TravelNode* start, TravelNode* goal, Uni
             childNode->m_h = childNode->dataNode->fDist(goal) / unitSpeed;
             childNode->m_f = childNode->m_g + childNode->m_h;
 
-            open.push_back(childNode);
-            childNode->open = true;
+            open.push(childNode);
             portNodes.push_back(portNode);
         }
     }
 
-    if (open.size() == 0 && !start->hasRouteTo(goal))
+    if (open.empty() && !start->hasRouteTo(goal))
     {
         for (auto node : portNodes) delete node;
         return TravelNodeRoute();
     }
 
-    open.push_back(startStub);
-    startStub->open = true;
+    open.push(startStub);
 
-    while (!open.empty())
+    while ((currentNode = open.take()) != nullptr)
     {
-        // Costs can decrease while a node is open. Select using current costs
-        // and remove that exact node without relying on a stale heap order.
-        auto selected = std::min_element(open.begin(), open.end(),
-            [](TravelNodeStub* i, TravelNodeStub* j) { return i->m_f < j->m_f; });
-        currentNode = *selected;
-        *selected = open.back();
-        open.pop_back();
-        currentNode->open = false;
-
         currentNode->close = true;
-        closed.push_back(currentNode);
-
         if (currentNode->dataNode == goal)
         {
             TravelNodeStub* parent = currentNode->parent;
@@ -1845,11 +1832,7 @@ TravelNodeRoute TravelNodeMap::getRoute(TravelNode* start, TravelNode* goal, Uni
 
             if (childNode->close)
                 childNode->close = false;
-            if (!childNode->open)
-            {
-                open.push_back(childNode);
-                childNode->open = true;
-            }
+            open.push(childNode);
         }
     }
 
@@ -1869,19 +1852,27 @@ TravelNodeRoute TravelNodeMap::getRoute(WorldPosition startPos, WorldPosition en
         transportEntry = unit->GetTransport()->GetEntry();
 
     std::vector<WorldPosition> newStartPath;
-    std::vector<TravelNode*> startNodes = getNodes(startPos, -1, transportEntry), endNodes = getNodes(endPos);
-
+    // The two route endpoints only need five candidates. Avoid sorting
+    // both complete continents before partial_sort. Keep transport filtering.
+    auto nearest = [this](WorldPosition const& pos, uint32 transport)
+    {
+        std::vector<TravelNode*> nodes;
+        auto itr = m_map_nodes.find(pos.getMapId());
+        if (itr == m_map_nodes.end()) return nodes;
+        nodes.reserve(itr->second.size());
+        for (auto* node : itr->second)
+            if (!transport || node->getTransportId() == transport)
+                nodes.push_back(node);
+        auto count = std::min<std::size_t>(5, nodes.size());
+        std::partial_sort(nodes.begin(), nodes.begin() + count, nodes.end(), [&pos](TravelNode* a, TravelNode* b)
+            { return a->getPosition()->sqDistance(pos) < b->getPosition()->sqDistance(pos); });
+        nodes.resize(count);
+        return nodes;
+    };
+    auto startNodes = nearest(startPos, transportEntry);
+    auto endNodes = nearest(endPos, 0);
     if (startNodes.empty() || endNodes.empty())
-        return TravelNodeRoute();    
-
-    uint32 startNr = std::min(5, (int)startNodes.size());
-    uint32 endNr = std::min(5, (int)endNodes.size());
-
-    //Partial sort to get the closest 5 nodes at the begin of the array.        
-    std::partial_sort(startNodes.begin(), startNodes.begin() + startNr, startNodes.end(), [startPos](TravelNode* i, TravelNode* j) {return i->getPosition()->sqDistance(startPos) < j->getPosition()->sqDistance(startPos); });
-    startNodes.resize(startNr);
-    std::partial_sort(endNodes.begin(), endNodes.begin() + endNr, endNodes.end(), [endPos](TravelNode* i, TravelNode* j) {return i->getPosition()->sqDistance(endPos) < j->getPosition()->sqDistance(endPos); });
-    endNodes.resize(endNr);
+        return TravelNodeRoute();
 
     uint64 uid = urand(0, UINT32_MAX) * urand(0, UINT32_MAX);
 

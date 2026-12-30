@@ -330,10 +330,12 @@ bool PetitionTurnInAction::isUseful()
 
 bool BuyTabardAction::Execute(Event& event)
 {
-    Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
-    bool canBuy = ai->DoSpecificAction("buy", Event("buy tabard", "|cHitem:5976:|r"),true);
-
-    if (canBuy && AI_VALUE2(uint32, "item count", chat->formatQItem(5976)))
+    // Read actual bags after a buy. The cached item-count value can still
+    // reflect the previous tick, including while another trip is pending.
+    if (!bot->GetGuildId() || bot->HasItemCount(5976, 1))
+        return false;
+    ai->DoSpecificAction("buy", Event("buy tabard", chat->formatQItem(5976)), true);
+    if (bot->HasItemCount(5976, 1))
         return true;
 
     TravelTarget* oldTarget = AI_VALUE(TravelTarget*, "travel target");
@@ -341,21 +343,26 @@ bool BuyTabardAction::Execute(Event& event)
     if (oldTarget->GetStatus() == TravelStatus::TRAVEL_STATUS_PREPARE)
         return false;
 
-    if (oldTarget->GetDestination())
-    {
-        TravelDestination* dest = oldTarget->GetDestination();
-
-        EntryTravelDestination* eDest = dynamic_cast<EntryTravelDestination*>(dest);
-
-        if (eDest && eDest->HasNpcFlag(UNIT_NPC_FLAG_TABARDDESIGNER))
-            return false;
-    }
+    if (oldTarget->GetStatus() == TravelStatus::TRAVEL_STATUS_TRAVEL)
+        return false;
+    if (oldTarget->GetStatus() == TravelStatus::TRAVEL_STATUS_WORK)
+        if (auto* vendor = dynamic_cast<EntryTravelDestination*>(oldTarget->GetDestination()))
+            if (vendor->HasNpcFlag(UNIT_NPC_FLAG_TABARDDESIGNER))
+                return false;
 
     return ai->DoSpecificAction("request named travel target::tabard", Event("can buy tabard"), true);  
 };
 
 bool BuyTabardAction::isUseful()
 {
+    if (!bot->GetGuildId() || bot->HasItemCount(5976, 1))
+        return false;
+    TravelTarget* travel = AI_VALUE(TravelTarget*, "travel target");
+    if (travel->GetStatus() == TravelStatus::TRAVEL_STATUS_PREPARE ||
+        travel->GetStatus() == TravelStatus::TRAVEL_STATUS_TRAVEL)
+        return false;
+    if (!ai->HasCheat(BotCheatMask::gold) && bot->GetMoney() < 10000)
+        return false;
     if (!ai->HasStrategy("travel", BotState::BOT_STATE_NON_COMBAT))
         return false;
 
@@ -384,5 +391,5 @@ bool BuyTabardAction::isUseful()
             inCity = true;
     }
 
-    return inCity && bot->GetGuildId() && !AI_VALUE2(uint32, "item count", chat->formatQItem(5976)) && AI_VALUE2(uint32, "free money for", uint32(NeedMoneyFor::guild)) >= 10000 && !AI_VALUE(bool, "travel target traveling");
+    return inCity && AI_VALUE2(uint32, "free money for", uint32(NeedMoneyFor::guild)) >= 10000 && !AI_VALUE(bool, "travel target traveling");
 };
