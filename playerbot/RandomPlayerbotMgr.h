@@ -100,7 +100,7 @@ public:
         void HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, std::string channelName = "", Team team = TEAM_BOTH_ALLOWED, uint32 lang = LANG_UNIVERSAL);
         std::string HandleRemoteCommand(std::string request);
         void OnPlayerLogout(Player* player);
-        void OnPlayerLogin(Player* player);
+        void OnPlayerLogin(Player* player, bool firstBot = false);
         void OnPlayerLoginError(uint32 bot);
         Player* GetRandomPlayer();
         PlayerBotMap& GetPlayers() { return players; };

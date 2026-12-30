@@ -10,6 +10,7 @@
 #include <memory>
 
 
+namespace BotLoginWork { struct Sample; }
 class WorldPacket;
 class Player;
 class Unit;
@@ -47,7 +48,8 @@ public:
 
     void LogoutAllBots();
     void JoinChatChannels(Player* bot);
-    void OnBotLogin(Player* bot);
+    void OnBotLogin(Player* bot, BotLoginWork::Sample* sample = nullptr);
+    void DrainStartupChannels();
     virtual void MovePlayerBot(uint32 guid, PlayerbotHolder* newHolder);
 
     std::list<std::string> HandlePlayerbotCommand(const std::string args, Player* master = NULL, AccountTypes security = SEC_PLAYER);
