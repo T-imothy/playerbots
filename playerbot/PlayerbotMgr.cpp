@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/BotWindow.h"
+#include "playerbot/BotLoginWork.h"
 #include "playerbot/MasterObservers.h"
 #include "BotRecruitment.h"
 #include "BotPartyCommands.h"
@@ -473,7 +474,36 @@ void PlayerbotHolder::JoinChatChannels(Player* bot)
     }
 }
 
-void PlayerbotHolder::OnBotLogin(Player * const bot)
+// Run after the next world session pass. A synchronous re-login, controller
+// change or logout invalidates the old task. Resolve the active AI each time.
+void PlayerbotHolder::DrainStartupChannels()
+{
+    auto& work = BotLoginWork::state();
+    if (work.channels.empty() || sWorld.IsStopped()) return;
+    auto start = BotLoginWork::Clock::now();
+    const size_t limit = std::min<size_t>(6, work.channels.size());
+    for (size_t i = 0; i < limit; ++i)
+    {
+        uint32 guid = work.channels.front();
+        work.channels.pop_front();
+        Player* player = GetPlayerBot(guid);
+        PlayerbotAI* ai = player ? player->GetPlayerbotAI() : nullptr;
+        if (!ai || !ai->StartupChatPending() || !player->GetSession())
+            ++work.metrics.skipped;
+        else if (player->IsBeingTeleported() || !player->IsInWorld())
+            work.channels.push_back(guid);
+        else
+        {
+            ai->SetStartupChatPending(false);
+            JoinChatChannels(player);
+            ++work.metrics.joined;
+        }
+        if (BotLoginWork::micros(start, BotLoginWork::Clock::now()) >= 2000) break;
+    }
+    work.metrics.chat += BotLoginWork::micros(start, BotLoginWork::Clock::now());
+}
+
+void PlayerbotHolder::OnBotLogin(Player * const bot, BotLoginWork::Sample* sample)
 {
     if (!sPlayerbotAIConfig.enabled)
         return;
@@ -484,6 +514,9 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
         bot->CreatePlayerbotAI();
         ai = bot->GetPlayerbotAI();
     }
+
+    ai->SetStartupChatPending(false);
+    if (sample) sample->mark(sample->ai);
 
     if(!ai->HasRealPlayerMaster())
 	    OnBotLoginInternal(bot);
@@ -541,6 +574,7 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
     }
 
     ai->ResetStrategies();
+    if (sample) sample->mark(sample->strategies);
 
     if (master && !master->IsTaxiFlying())
     {
@@ -554,16 +588,35 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
 
     ai->TellPlayer(ai->GetMaster(), BOT_TEXT("hello"));
 
-    JoinChatChannels(bot);
+    // Keep AI, group membership, costs, inventory and combat readiness
+    // synchronous. Only postpone optional chat for unattached public bots.
+    auto& startup = BotLoginWork::state();
+    if (sample && sample->defer && this == &sRandomPlayerbotMgr && !master && !group &&
+        !bot->GetOriginalGroup() && bot->IsInWorld() && !bot->IsBeingTeleported() &&
+        !bot->IsInCombat() && !bot->InBattleGround() && !bot->InBattleGroundQueue() &&
+        !bot->GetInstanceId() && !sPlayerbotAIConfig.IsFreeAltBot(bot) &&
+        startup.channels.size() < 128)
+    {
+        ai->SetStartupChatPending(true);
+        startup.channels.push_back(bot->GetGUIDLow());
+        ++startup.metrics.deferred;
+    }
+    else
+        JoinChatChannels(bot);
 
     if (sRandomPlayerbotMgr.IsRandomBot(bot))
     {
         uint32 lowguid = bot->GetObjectGuid().GetCounter();
-        auto result = CharacterDatabase.PQuery("SELECT 1 FROM character_social WHERE flags='%u' and friend='%d'", SOCIAL_FLAG_FRIEND, lowguid);
-        if (result)
-            bot->GetPlayerbotAI()->SetPlayerFriend(true);
+        if (sample && sample->friendState >= 0 && !sWorld.GetActiveAndQueuedSessionCount())
+            ai->SetPlayerFriend(sample->friendState != 0);
         else
-            bot->GetPlayerbotAI()->SetPlayerFriend(false);
+        {
+            auto result = CharacterDatabase.PQuery("SELECT 1 FROM character_social WHERE flags='%u' and friend='%d'", SOCIAL_FLAG_FRIEND, lowguid);
+            if (result)
+                bot->GetPlayerbotAI()->SetPlayerFriend(true);
+            else
+                bot->GetPlayerbotAI()->SetPlayerFriend(false);
+        }
 
         if (sPlayerbotAIConfig.instantRandomize && !sPlayerbotAIConfig.disableRandomLevels && !bot->GetTotalPlayedTime() && !sPlayerbotAIConfig.IsFreeAltBot(bot))
         {

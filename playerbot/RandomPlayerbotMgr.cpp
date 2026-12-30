@@ -2,6 +2,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/BotAreaIndex.h"
+#include "playerbot/BotLoginWork.h"
 #include "playerbot/BotWindow.h"
 #include "BotIncidentHistory.h"
 #include "playerbot/PlayerbotAIConfig.h"
@@ -1138,6 +1139,8 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
         sLog.outPerformance("SLOW_BOT_MANAGER_PROCESS elapsed=%u ms scans=%u calls=%u peak_bot_ms=%u peak_bot=%u", processMs, diagnosticsProcessScans, diagnosticsProcessCalls, slowestProcessMs, slowestProcessBot);
 
     // Measure readiness separately from the server's listening socket.
+    auto& initialLoad = BotLoginWork::state();
+    initialLoad.population(onlineBotCount, maxAllowedBotCount);
     static bool populationLogged = false;
     if (!populationLogged && maxAllowedBotCount && onlineBotCount >= maxAllowedBotCount)
     {
@@ -1231,6 +1234,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
     // Do not materialize thousands of complete login holders faster than the
     // world thread can consume them. Each holder owns several query results,
     // so an unbounded queue creates a large and avoidable startup memory spike.
+    initialLoad.paused = memoryAdmissionPaused || averageWorldDiff > recoverWorldDiff;
     const uint32 loginQueueLimit = sPlayerbotAIConfig.randomBotLoginDbQueueLimit;
     size_t pendingLoginDbWork = CharacterDatabase.GetPendingResultCount() +
         CharacterDatabase.GetPendingAsyncOperationCount();
@@ -4530,7 +4534,7 @@ void RandomPlayerbotMgr::OnPlayerLogout(Player* player)
 void RandomPlayerbotMgr::OnBotLoginInternal(Player * const bot)
 {
     ClearPendingBotLogin(bot->GetGUIDLow());
-    sLog.outDetail("%u/%d Bot %s logged in", GetPlayerbotsAmount(), sRandomPlayerbotMgr.GetMaxAllowedBotCount(), bot->GetName());
+    DETAIL_LOG("%u/%d Bot %s logged in", GetPlayerbotsAmount(), sRandomPlayerbotMgr.GetMaxAllowedBotCount(), bot->GetName());
 
     ApplyActionHistorySize(bot);
 	//if (loginProgressBar && playerBots.size() < sRandomPlayerbotMgr.GetMaxAllowedBotCount()) { loginProgressBar->step(); }
@@ -4541,37 +4545,42 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player * const bot)
 	//}
 }
 
-void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
+void RandomPlayerbotMgr::OnPlayerLogin(Player* player, bool firstBot)
 {
     ClearPendingBotLogin(player->GetGUIDLow());
     if (!sPlayerbotAIConfig.enabled)
         return;
 
-    ForEachPlayerbot([&](Player* bot)
+    // A solo random bot cannot be a member of another player's group.
+    // Keep the existing scan for players and for either current or BG-saved groups.
+    if (!firstBot || player->GetGroup() || player->GetOriginalGroup())
     {
-        if (player == bot)
-            return;
-
-        Group* group = bot->GetGroup();
-        if (!group)
-            return;
-
-        for (GroupReference *gref = group->GetFirstMember(); gref; gref = gref->next())
+        ForEachPlayerbot([&](Player* bot)
         {
-            Player* member = gref->getSource();
-            PlayerbotAI* ai = bot->GetPlayerbotAI();
-            if (member == player && (!ai->GetMaster() || ai->GetMaster()->GetPlayerbotAI()))
+            if (player == bot)
+                return;
+
+            Group* group = bot->GetGroup();
+            if (!group)
+                return;
+
+            for (GroupReference *gref = group->GetFirstMember(); gref; gref = gref->next())
             {
-                if (!bot->InBattleGround())
+                Player* member = gref->getSource();
+                PlayerbotAI* ai = bot->GetPlayerbotAI();
+                if (member == player && (!ai->GetMaster() || ai->GetMaster()->GetPlayerbotAI()))
                 {
-                    ai->SetMaster(player);
-                    ai->ResetStrategies();
-                    ai->TellPlayer(ai->GetMaster(), BOT_TEXT("hello"));
+                    if (!bot->InBattleGround())
+                    {
+                        ai->SetMaster(player);
+                        ai->ResetStrategies();
+                        ai->TellPlayer(ai->GetMaster(), BOT_TEXT("hello"));
+                    }
+                    break;
                 }
-                break;
             }
-        }
-    });
+        });
+    }
 
     if (IsFreeBot(player))
     {

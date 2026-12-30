@@ -781,6 +781,8 @@ public:
     bool IsInRealGuild();
     void SetPlayerFriend(bool isFriend) {isPlayerFriend = isFriend;}
     bool IsPlayerFriend() { return isPlayerFriend; }
+    void SetStartupChatPending(bool value) { startupChatPending = value; }
+    bool StartupChatPending() const { return startupChatPending; }
     bool HasPlayerRelation();
 
     bool IsStateActive(BotState state) const;
@@ -962,6 +964,7 @@ protected:
     time_t lastTickResetStrategies = 0;
     bool tickResetStrategiesPending = false;
     bool isPlayerFriend = false;
+    bool startupChatPending = false;
     bool isMovingToTransport = false;
     bool shouldLogOut = false;
     bool m_recordMessages = false;
