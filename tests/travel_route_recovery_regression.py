@@ -6,10 +6,11 @@ from behavior_regression import block
 
 source = (Path(__file__).resolve().parents[1] / 'playerbot/TravelNode.cpp').read_text()
 route = block(source, 'TravelNodeRoute TravelNodeMap::getRoute(TravelNode* start,')
-assert not any(name in route for name in ('push_heap', 'make_heap', 'pop_heap'))
-start = route.index('        auto selected =')
-end = route.index('        currentNode->open = false;', start)
-selection = route[start:end]
+assert 'BotTravelWork::Frontier<TravelNodeStub>' in route
+assert 'while ((currentNode = open.take()) != nullptr)' in route
+assert route.index('childNode->m_f = f;') < route.rindex('open.push(childNode);')
+assert 'if (!childNode->open)' not in route
+include = Path(__file__).resolve().parents[1] / 'playerbot'
 full_path = block(source, 'TravelPath TravelNodeMap::getFullPath(')
 
 code = r'''
@@ -20,12 +21,8 @@ code = r'''
 #include <shared_mutex>
 #include <stdexcept>
 #include <vector>
-struct TravelNodeStub { float m_f; int id; };
-TravelNodeStub* pop(std::vector<TravelNodeStub*>& open) {
-    TravelNodeStub* currentNode;
-    __SELECTION__
-    return currentNode;
-}
+#include "BotTravelWork.h"
+struct TravelNodeStub { float m_f; int id; float m_g=0; bool open=false; };
 using uint32=unsigned;
 enum {MOVE_RUN};
 struct Unit {virtual ~Unit()=default;void* GetTransport(){return nullptr;} float GetSpeed(int){return 8;}};
@@ -76,16 +73,21 @@ bool writerCanAcquire() {
 }
 int main() {
     TravelNodeStub a{10,1}, b{2,2}, c{5,3}, d{5,4};
-    std::vector<TravelNodeStub*> open{&a,&b,&c,&d};
-    assert(pop(open) == &b);
-    assert(open.size() == 3 && std::find(open.begin(),open.end(),&b) == open.end());
-    a.m_f = 1; // An already-open route becomes cheaper after relaxing a link.
-    assert(pop(open) == &a);
-    auto first = pop(open); auto second = pop(open);
-    assert(first != second && first->m_f == 5 && second->m_f == 5 && open.empty());
-    open = {&a}; assert(pop(open) == &a && open.empty());
+    BotTravelWork::Frontier<TravelNodeStub> open;
+    for(auto* n : {&a,&b,&c,&d}) open.push(n);
+    assert(open.take() == &b && !b.open && a.open && c.open && d.open);
+    a.m_f = 1; a.m_g = -9; open.push(&a);
+    assert(open.take() == &a && !a.open);
+    auto first = open.take(); auto second = open.take();
+    assert(first != second && first->m_f == 5 && second->m_f == 5);
+    assert(!open.take() && open.empty());
+    open.push(&a); assert(open.take() == &a && open.empty());
     // Reopen an expanded node after discovering a better path.
-    a.m_f = 0.5f; open = {&c,&a}; assert(pop(open) == &a && pop(open) == &c);
+    a.m_f = 0.5f; open.push(&c); open.push(&a);
+    assert(open.take() == &a && open.take() == &c && !open.take());
+    // Obsolete cost must also lose when it would have the lowest heap key.
+    a.m_f = 1; open.push(&a); a.m_f = 8; open.push(&a); open.push(&b);
+    assert(open.take() == &b && open.take() == &a && !open.take());
     mode = 1;
     assert(sTravelNodeMap.getFullPath({}, {}, nullptr).size == 0);
     assert(cleanups == 1 && writerCanAcquire());
@@ -102,12 +104,12 @@ int main() {
     assert(lookups == before && writerCanAcquire());
     std::cout << "PASS: mutable route costs, ties, exact removal, reopen; lock release on empty, success and exceptions\n";
 }
-'''.replace('__SELECTION__', selection).replace('__FULL_PATH__', full_path)
+'''.replace('__FULL_PATH__', full_path)
 
 with tempfile.TemporaryDirectory(prefix='mantech-route-recovery-') as folder:
     tmp = Path(folder)
     (tmp / 'test.cpp').write_text(code)
     for expansion in ('ZERO', 'ONE', 'TWO'):
         subprocess.run(['cl', '/nologo', '/std:c++17', '/EHsc', '/D' + 'MANGOSBOT_' + expansion,
-                        'test.cpp', '/Fe:test.exe'], cwd=tmp, check=True)
+                        '/I'+str(include), 'test.cpp', '/Fe:test.exe'], cwd=tmp, check=True)
         subprocess.run([str(tmp / 'test.exe')], cwd=tmp, check=True)
