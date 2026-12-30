@@ -1099,7 +1099,7 @@ std::vector<WorldPosition> WorldPosition::getPathStepFrom(const WorldPosition& s
 
         float dist = lastPoint.distance(worldEnd);
 
-        if (lastPoint.distance(end) < 50.0f && lastPoint.isUnderWater() && end.isUnderWater() && lastPoint.IsInLineOfSight(end, 0.5f, UnitPhaseMask(bot)))
+        if (dist < 50.0f && lastPoint.isUnderWater() && worldEnd.isUnderWater() && lastPoint.IsInLineOfSight(worldEnd, 0.5f, UnitPhaseMask(bot)))
         {
             if (dist < 5.0f)
                 retvec.push_back(worldEnd);
