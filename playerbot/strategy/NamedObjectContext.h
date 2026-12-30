@@ -240,7 +240,11 @@ namespace ai
                 // encounter new GUID/item/spell qualifiers.
                 T* object = NamedObjectFactory<T>::Create(name, ai);
                 if (object)
-                    created.emplace(std::string(name), object);
+                {
+                    auto const inserted = created.emplace(std::string(name), object);
+                    if (inserted.second)
+                        estimatedBytes += EntryBytes(*inserted.first);
+                }
                 return object;
             }
 
@@ -262,6 +266,7 @@ namespace ai
             }
 
             created.clear();
+            estimatedBytes = 0;
         }
 
         void Erase(const std::string& name)
@@ -270,6 +275,7 @@ namespace ai
             typename std::map<std::string, T*, std::less<>>::iterator existing = created.find(name);
             if (existing != created.end())
             {
+                estimatedBytes -= EntryBytes(*existing);
                 delete existing->second;
                 created.erase(existing);
             }
@@ -288,6 +294,7 @@ namespace ai
                     continue;
                 }
 
+                estimatedBytes -= EntryBytes(*existing);
                 delete existing->second;
                 existing = created.erase(existing);
                 ++erased;
@@ -342,18 +349,19 @@ namespace ai
         size_t GetEstimatedCreatedBytes() const
         {
             std::lock_guard<std::recursive_mutex> lock(createdMutex);
-            size_t bytes = 0;
-            for (const auto& entry : created)
-            {
-                // std::map node bookkeeping is implementation-specific. Three
-                // links plus the value, owned key storage and the concrete base
-                // object give a stable lower-bound useful for growth correlation.
-                bytes += sizeof(entry) + 3 * sizeof(void*) + entry.first.capacity() + 1;
-                if (entry.second)
-                    bytes += sizeof(T);
-            }
-            return bytes;
+            return estimatedBytes;
         }
+
+    private:
+        // Keep the original lower bound under createdMutex. A diagnostic sample
+        // must not walk every map node on the world thread every five minutes.
+        static size_t EntryBytes(const std::pair<const std::string, T*>& entry)
+        {
+            return sizeof(entry) + 3 * sizeof(void*) + entry.first.capacity() + 1 +
+                (entry.second ? sizeof(T) : 0);
+        }
+
+        size_t estimatedBytes = 0;
 
     protected:
         std::map<std::string, T*, std::less<>> created;
