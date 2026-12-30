@@ -5,6 +5,7 @@
 #include <chrono>
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotStartupReads.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "RandomItemMgr.h"
 #include "playerbot/PlayerbotAI.h"
@@ -3507,8 +3508,7 @@ void RandomItemMgr::BuildEquipCache()
     // Read the same table in the same order. One delimited column avoids
     // materializing six offset/field objects per item in the MySQL adapter.
     bool const compact = sConfig.GetBoolDefault("Playerbot.CompactEquipRead", true);
-    auto results = compact ? CharacterDatabase.Query(
-        "SELECT CONCAT(IFNULL(clazz,0),',',IFNULL(spec,0),',',IFNULL(lvl,0),',',IFNULL(slot,0),',',IFNULL(quality,0),',',IFNULL(item,0)) FROM ai_playerbot_equip_cache") : nullptr;
+    auto results = compact ? BotStartup::StartupReads::read(false) : nullptr;
     bool packed = bool(results);
     auto nativeRows = [] { return CharacterDatabase.Query("select clazz, spec, lvl, slot, quality, item from ai_playerbot_equip_cache"); };
     if (!results) results = nativeRows();
