@@ -3431,8 +3431,9 @@ void TravelNodeMap::generateAll()
 void TravelNodeMap::calculateCoverage()
 {
     const auto started = std::chrono::steady_clock::now();
-    for (auto& node : m_nodes)
-        node->hasRouteTo(node);
+    if (!BotStartup::Routes<TravelNode>::build(m_nodes, [](TravelNode* n) -> auto& { return n->routes; }))
+        for (auto* node : m_nodes)
+            if (node) node->hasRouteTo(node);
     sLog.outPerformance("BOT_ROUTE_COVERAGE nodes=%u elapsed_ms=%u", uint32(m_nodes.size()),
         uint32(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count()));
 }
