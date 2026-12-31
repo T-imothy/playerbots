@@ -415,6 +415,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal, bool delayAlreadyAdvanc
     {
         if (sPlayerbotAIConfig.incidentHistory) BotIncidentHistory::Sample(this);
         if (sPlayerbotAIConfig.partyCommandCoordinator && BotPartyCommands::Update(this)) return;
+        if (!minimal && bot->IsInWorld() && !bot->IsBeingTeleported())
+        {
+            RecoverQuietMovement();
+            if (!bot->IsInWorld() || bot->IsBeingTeleported()) return;
+        }
     }
 
     // Possession controls Razorgore, not the stationary player's normal class
@@ -3416,6 +3421,83 @@ void PlayerbotAI::ChangeEngine(BotState type)
 }
 
 
+bool PlayerbotAI::IsQuietWorldBot()
+{
+    return bot && bot->IsInWorld() && bot->IsAlive() && !bot->IsBeingTeleported() &&
+        !bot->IsInCombat() && !bot->HasCharmer() && !bot->GetGroup() &&
+        !bot->InBattleGround() && !bot->InBattleGroundQueue() && !bot->GetInstanceId() &&
+        bot->GetMap() && bot->GetMap()->IsContinent() && !bot->IsTaxiFlying() &&
+        !bot->GetTransport() && !IsInVehicle() && !IsRealPlayer() &&
+        !HasRealPlayerMaster() && !HasActivePlayerMaster() && !HasUrgentCommand() &&
+        bot->GetSession() && sRandomPlayerbotMgr.IsRandomBot(bot) &&
+        (sRandomPlayerbotMgr.GetPlayers().empty() || !HasPlayerNearby(WorldPosition(bot), 0.0f));
+}
+
+void PlayerbotAI::RecoverQuietMovement()
+{
+    // Full map turns only. A moving generator can survive a failed spline
+    // without producing enough successful actions to trip Engine::TrackLoop.
+    using Step = BotBackground::Progress::Step;
+    if (!sPlayerbotAIConfig.motionlessGiveUpSec || !bot->IsAlive() || bot->IsInCombat() ||
+        bot->GetGroup() || bot->InBattleGround() || bot->InBattleGroundQueue() ||
+        bot->GetInstanceId() || bot->IsTaxiFlying() || bot->GetTransport() ||
+        HasRealPlayerMaster() || bot->HasCharmer() || !bot->CanFreeMove() ||
+        bot->IsNonMeleeSpellCasted(false, false, true) || IsJumping() || bot->IsFalling())
+    {
+        quietProgress.reset();
+        return;
+    }
+
+    auto const motion=bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
+    bool const moving=!bot->IsStopped() && (motion==IDLE_MOTION_TYPE || motion==POINT_MOTION_TYPE ||
+        motion==FOLLOW_MOTION_TYPE || motion==CHASE_MOTION_TYPE || motion==RANDOM_MOTION_TYPE);
+    uint32 const threshold=std::max<uint32>(45u,sPlayerbotAIConfig.motionlessGiveUpSec);
+    if (threshold>UINT32_MAX/1000u) return;
+    auto step=quietProgress.observe(WorldTimer::getMSTime(),GetTransitionGeneration(),bot->GetMapId(),
+        bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),moving,threshold*1000u);
+    if (step==Step::None) return;
+    if (!aiObjectContext || !IsQuietWorldBot() || !CanMove() || bot->GetVictim() || bot->IsFlying())
+    {
+        quietProgress.reset();
+        return;
+    }
+    auto& last=aiObjectContext->GetValue<LastMovement&>("last movement")->Get();
+    auto* travel=aiObjectContext->GetValue<TravelTarget*>("travel target")->Get();
+    if (last.ride.active() || last.boardEntry || (travel && travel->IsForced()))
+    {
+        quietProgress.reset();
+        return;
+    }
+    // Never warp, attack, or cancel a cast. Drop only the stale path on the
+    // first attempt. If the same spot fails twice, select a different goal.
+    if (sPlayerbotAIConfig.incidentHistory)
+    {
+        WorldPosition const end = last.lastPath.empty() ? WorldPosition(bot) : last.lastPath.getBack();
+        sLog.outDetail("PB_RECOVERY bot=%u map=%u generator=%u xyz=%.1f,%.1f,%.1f path=%u end=%u:%.1f,%.1f,%.1f failedUntil=%u reselect=%u",
+            bot->GetGUIDLow(), bot->GetMapId(), uint32(motion), bot->GetPositionX(), bot->GetPositionY(),
+            bot->GetPositionZ(), uint32(!last.lastPath.empty()), end.getMapId(), end.getX(), end.getY(),
+            end.getZ(), last.failedPathRetryUntil, uint32(step==Step::Reselect));
+    }
+    last.clear();
+    if (step==Step::Reselect)
+    {
+        aiObjectContext->GetValue<GuidPosition>("rpg target")->Reset();
+        if (travel && travel->GetDestination() &&
+            (travel->GetStatus()==TravelStatus::TRAVEL_STATUS_TRAVEL ||
+             travel->GetStatus()==TravelStatus::TRAVEL_STATUS_WORK))
+            travel->SetStatus(TravelStatus::TRAVEL_STATUS_COOLDOWN);
+        BotWindow::Add(BotWindow::Reselect);
+    }
+    BotWindow::Add(BotWindow::Repath);
+    if (auto action=GetLastExecutedAction(GetState()))
+        if (dynamic_cast<const MovementAction*>(action) && !dynamic_cast<const AttackAction*>(action))
+        {
+            ResetAIInternalUpdateDelay();
+            isWaiting=false;
+        }
+    StopMoving();
+}
+
 bool PlayerbotAI::HoldDueMinimalTurn(uint32 now)
 {
     const auto hold = decisionClock.hold(now, GetTransitionGeneration());
@@ -3465,7 +3547,11 @@ void PlayerbotAI::DoNextAction(bool min)
     bool const background = !minimal && !HasRealPlayerMaster() && !bot->IsInCombat() &&
         !bot->InBattleGround() && !bot->InBattleGroundQueue() && bot->GetMap() &&
         bot->GetMap()->IsContinent() && !bot->IsTaxiFlying() && bot->IsAlive();
-    auto const decision = decisionClock.observe(WorldTimer::getMSTime(), GetTransitionGeneration(), background, min);
+    // Shorten the reservation interval only for eligible, unattended bots.
+    // Neither the activity lottery nor the number of map slots changes.
+    uint32 const cadence = background && IsQuietWorldBot() ?
+        BotBackground::decisionMs(bot->GetGUIDLow()) : BotDecisionClock::overdueMs;
+    auto const decision = decisionClock.observe(WorldTimer::getMSTime(), GetTransitionGeneration(), background, min, cadence);
     if (background)
     {
         BotWindow::Add(min ? BotWindow::EligibleMinimal : BotWindow::EligibleFull);

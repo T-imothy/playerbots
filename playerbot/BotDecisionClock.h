@@ -6,6 +6,7 @@
 class BotDecisionClock
 {
     uint32_t since = 0, seen = 0, generation = 0, reservedAt = 0;
+    uint32_t threshold = overdueMs;
     bool tracking = false, reserved = false;
 public:
     static constexpr uint32_t overdueMs = 60000;
@@ -15,7 +16,7 @@ public:
     // Record engine opportunities, not merely calls to Player::UpdateAI.
     // New eligibility starts a new interval. Do not accumulate time through
     // loading, transfers, long casts, or stretches of passive-only AI.
-    Result observe(uint32_t now, uint32_t epoch, bool eligible, bool minimalSlot)
+    Result observe(uint32_t now, uint32_t epoch, bool eligible, bool minimalSlot, uint32_t cadence = overdueMs)
     {
         if (!eligible) { tracking = reserved = false; return {}; }
         if (!tracking || generation != epoch || now - seen > 30000u)
@@ -25,6 +26,7 @@ public:
             since = now;
             reserved = false;
         }
+        threshold = cadence;
         seen = now;
         Result r{now - since, reserved && !minimalSlot};
         if (!minimalSlot) since = now;
@@ -47,7 +49,7 @@ public:
             return expired ? Hold::Expired : Hold::No;
         }
         if (reserved) return Hold::Keep;
-        if (now - since < overdueMs) return Hold::No;
+        if (now - since < threshold) return Hold::No;
         reserved = true;
         reservedAt = now;
         return Hold::Begin;

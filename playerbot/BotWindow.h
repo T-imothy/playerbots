@@ -11,7 +11,8 @@ enum Index { FilteredIn, FilteredOut, Visits, Delivered, QueuePeak, DrainBusy, R
     LfgUnavailable, LfgNoMatch, LfgNoChange, LfgJoined, EventWrite, EventDelete, EventDuplicate,
     EnchantYield, EnchantListUs, EnchantCheckUs, EnchantCastUs, GraveChoiceUs, GraveWalkUs,
     GraveSaveUs, CorpseWalkUs, PathRetry, EligibleFull, EligibleMinimal, DecisionHeld,
-    DecisionServed, DecisionExpired, DecisionGapMs, MaxIndex };
+    DecisionServed, DecisionExpired, DecisionGapMs, Repath, Reselect, GhostTrip, GhostArrived, TravelGraph, TravelFallback,
+    TravelPeak, MaintenanceRetry, MaxIndex };
 inline std::atomic<uint64_t> counts[MaxIndex]{};
 inline void Add(Index i, uint64_t n = 1)
 {
@@ -34,7 +35,9 @@ inline std::string Summary()
         "lfg_ineligible", "lfg_no_listing", "lfg_no_change", "lfg_joined", "event_upserts", "event_deletes", "identical_skips",
         "enchant_yield", "enchant_list_peak_us", "enchant_check_peak_us", "enchant_cast_peak_us",
         "grave_choice_peak_us", "grave_move_peak_us", "grave_save_peak_us", "corpse_move_peak_us", "path_backoff",
-        "eligible_full", "eligible_minimal", "decision_held", "decision_served", "decision_expired", "decision_gap_max_ms" };
+        "eligible_full", "eligible_minimal", "decision_held", "decision_served", "decision_expired", "decision_gap_max_ms",
+        "quiet_repath", "quiet_reselect", "ghost_short_trip", "ghost_arrival", "trip_graph", "trip_fallback",
+        "trip_peak_us", "maintenance_retry" };
     static_assert(sizeof(labels)/sizeof(*labels) == MaxIndex);
     std::string line;
     for (unsigned i = 0; i < MaxIndex; ++i)

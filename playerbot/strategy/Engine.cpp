@@ -3,6 +3,8 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/BotIncidentHistory.h"
+#include "playerbot/BotWindow.h"
+#include "playerbot/RandomPlayerbotMgr.h"
 #include <stdarg.h>
 #include <iomanip>
 
@@ -25,6 +27,17 @@ using namespace ai;
 
 namespace
 {
+    bool BackgroundMaintenance(PlayerbotAI* ai, Action* action, const Event& event)
+    {
+        if (!BotBackground::maintenance(action->getName()) || event.getOwner()) return false;
+        auto* p=ai->GetBot();
+        return p && p->IsInWorld() && p->IsAlive() && !p->IsBeingTeleported() &&
+            !p->IsInCombat() && !p->InBattleGround() && !p->InBattleGroundQueue() &&
+            !p->GetInstanceId() && p->GetMap() && p->GetMap()->IsContinent() &&
+            !ai->IsRealPlayer() && !ai->HasRealPlayerMaster() && !ai->HasActivePlayerMaster() &&
+            sRandomPlayerbotMgr.GetPlayers().empty();
+    }
+
     bool IsExplicitPlayerCommand(Action* action, const Event& event)
     {
         if (!dynamic_cast<ChatCommandAction*>(action))
@@ -127,6 +140,15 @@ bool Engine::IsFailureBackedOff(Action* action, const Event& event, ActionResult
 
     const uint32 now = WorldTimer::getMSTime();
     if (static_cast<int32>(existing->second.retryAfter - now) <= 0) return false;
+    if (existing->second.background)
+    {
+        if (!BackgroundMaintenance(ai, action, event)) return false;
+        // The key includes the recipient. A newly available party buff can
+        // run immediately, even during the longer maintenance cooldown.
+        if (reason==ACTION_RESULT_IMPOSSIBLE && action->isPossible()) return false;
+        BotWindow::Add(BotWindow::MaintenanceRetry);
+        return true;
+    }
     return existing->second.readiness == GetFailureReadiness(action);
 }
 
@@ -181,7 +203,10 @@ void Engine::RecordFailure(Action* action, const Event& event, ActionResult reas
     failure.failures = std::min<uint32>(failure.failures + 1, 16);
     const uint32 shift = std::min<uint32>(failure.failures - 1, 4);
     const uint64 delay = static_cast<uint64>(sPlayerbotAIConfig.failedActionRetryBase) << shift;
-    failure.retryAfter = now + static_cast<uint32>(std::min<uint64>(delay, sPlayerbotAIConfig.failedActionRetryMax));
+    failure.background = BackgroundMaintenance(ai, action, event);
+    uint32 const normalDelay=static_cast<uint32>(std::min<uint64>(delay, sPlayerbotAIConfig.failedActionRetryMax));
+    failure.retryAfter = now + (failure.background ?
+        std::max(normalDelay, BotBackground::retryMs(failure.failures)) : normalDelay);
     failure.lastFailure = now;
     failure.readiness = GetFailureReadiness(action);
 }
@@ -208,7 +233,8 @@ void Engine::PruneActionFailures(uint32 now, bool enforceLimit)
     uint64 removed = 0;
     for (auto existing = actionFailures.begin(); existing != actionFailures.end();)
     {
-        if (WorldTimer::getMSTimeDiff(existing->second.lastFailure, now) < sPlayerbotAIConfig.failedActionCacheTtl)
+        if ((existing->second.background && int32(existing->second.retryAfter-now)>0) ||
+            WorldTimer::getMSTimeDiff(existing->second.lastFailure, now) < sPlayerbotAIConfig.failedActionCacheTtl)
         {
             ++existing;
             continue;

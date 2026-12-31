@@ -141,6 +141,7 @@ namespace ai
             uint32 failures = 0;
             uint32 retryAfter = 0;
             uint32 lastFailure = 0;
+            bool background = false;
             std::string readiness;
         };
         void TrackLoop(Action* action);

@@ -1,6 +1,8 @@
 #include <unordered_set>
 #include "TravelNode.h"
 #include "playerbot/BotTravelWork.h"
+#include "playerbot/BotWindow.h"
+#include <memory>
 #include "playerbot/BotStartupReads.h"
 #include "playerbot/TravelMgr.h"
 
@@ -1922,6 +1924,7 @@ TravelNodeRoute TravelNodeMap::getRoute(WorldPosition startPos, WorldPosition en
                     if (!hasPath)
                     {
                         endPath.clear();
+                        route.cleanTempNodes();
                         badEndNodes.push_back(endNode);
                         break;
                     }
@@ -1971,6 +1974,7 @@ TravelNodeRoute TravelNodeMap::getRoute(WorldPosition startPos, WorldPosition en
                 return route;
             }           
 
+            route.cleanTempNodes();
             badStartNodes.push_back(startNode);
         }
     }
@@ -1996,20 +2000,22 @@ TravelNodeRoute TravelNodeMap::getRoute(WorldPosition startPos, WorldPosition en
         if (AI_VALUE2(bool, "action useful", "hearthstone"))
         {
             startPath.clear();
-            TravelNode* botNode = new TravelNode(startPos, "Bot Pos", false);
+            auto botNode = std::make_unique<TravelNode>(startPos, "Bot Pos", false);
             botNode->setPoint(startPos);
             
             for (auto& endNode : endNodes)
             {
-                TravelNodeRoute route = getRoute(botNode, endNode, bot);
-                route.addTempNodes({botNode});
+                TravelNodeRoute route = getRoute(botNode.get(), endNode, bot);
+
 
                 if (!route.isEmpty())
                 {
                     std::vector<WorldPosition> routePoints;
                     for (auto& p : route.getNodes())
                         routePoints.push_back(*p->getPosition());
-                    testPathToLoop(startPos, endPos, unit, uid, routePoints, "route");
+                    if (sPlayerbotAIConfig.hasLog("deadzone.csv"))
+                        testPathToLoop(startPos, endPos, unit, uid, routePoints, "route");
+                    route.addTempNodes({botNode.release()});
                     return route;
                 }
             }
@@ -2023,6 +2029,24 @@ TravelPath TravelNodeMap::getFullPath(WorldPosition startPos, WorldPosition endP
 {
     TravelPath movePath;
     std::vector<WorldPosition> beginPath, endPath;
+
+    // Long unattended trips normally need the travel network. Resolve its
+    // short connectors before asking the navmesh for a continent-wide walk.
+    // Release the graph lock before falling back to the regular planner.
+    if (BotBackground::Trip::current && BotBackground::Trip::graphFirst(unit, startPos.getMapId()==endPos.getMapId(),
+                                        startPos.sqDistance2d(endPos)))
+    {
+        BotWindow::Add(BotWindow::TravelGraph);
+        std::shared_lock<std::shared_timed_mutex> lock(sTravelNodeMap.m_nMapMtx);
+        auto planned=sTravelNodeMap.getRoute(startPos,endPos,beginPath,endPath,unit);
+        if (!planned.isEmpty())
+            movePath=planned.buildPath(beginPath,endPath);
+        planned.cleanTempNodes();
+        if (!movePath.empty()) return movePath;
+        BotWindow::Add(BotWindow::TravelFallback);
+        beginPath.clear();
+        endPath.clear();
+    }
 
     beginPath = endPos.getPathFromPath({ startPos }, unit, 40);
 
