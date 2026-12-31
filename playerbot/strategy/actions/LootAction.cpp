@@ -424,7 +424,12 @@ bool StoreLootAction::Execute(Event& event)
     {
         WorldPacket packet(CMSG_LOOT_MONEY, 0);
         if (queueMoney)
+        {
+            // Server-internal queue only. The loot window can close or change
+            // between this map update and the shared money operation.
+            packet << guid;
             ai->QueuePacket(packet);
+        }
         else
         bot->GetSession()->HandleLootMoneyOpcode(packet);
     }
