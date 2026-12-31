@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "MoveToTravelTargetAction.h"
+#include "playerbot/BotWindow.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/LootObjectStack.h"
@@ -147,7 +148,15 @@ bool MoveToTravelTargetAction::Execute(Event& event)
         }
     }
 
-    bool canMove = MoveTo(mapId, x, y, z, false, false);
+    bool canMove;
+    {
+        bool const quiet = !event.getOwner() && !target->IsForced() && ai->IsQuietWorldBot() &&
+            !bot->IsFlying() && !ai->HasPlayerNearby(location, 0.0f);
+        BotBackground::Trip trip(quiet ? static_cast<Unit*>(bot) : nullptr);
+        auto const started=BotWindow::Clock::now();
+        canMove = MoveTo(mapId, x, y, z, false, false);
+        if (quiet) BotWindow::Time(BotWindow::TravelPeak,started);
+    }
 
     if (!canMove)
     {

@@ -26,7 +26,7 @@ bool BackgroundGhost(PlayerbotAI* ai, Player* bot, Event& event, WorldPosition c
     return enabled && !event.getOwner() && !bot->isRealPlayer() && !ai->HasRealPlayerMaster() &&
         !ai->HasActivePlayerMaster() && !bot->GetGroup() && bot->IsInWorld() && !bot->IsAlive() &&
         bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST) && !bot->IsBeingTeleported() &&
-        !bot->GetTransport() && !bot->InBattleGround() && !bot->GetInstanceId() &&
+        !bot->GetTransport() && !bot->InBattleGround() && !bot->InBattleGroundQueue() && !bot->GetInstanceId() &&
         bot->GetMap() && !bot->GetMap()->IsDungeon() && dest.getMapId() == bot->GetMapId() &&
         dest.isValid() && sRandomPlayerbotMgr.GetPlayers().empty();
 }
@@ -255,18 +255,25 @@ bool FindCorpseAction::Execute(Event& event)
     //Actual mobing part.
     bool moved = false;
 
-    if (BackgroundGhost(ai, bot, event, moveToPos) ||
+    bool const quietGhost = BackgroundGhost(ai, bot, event, moveToPos);
+    if (quietGhost ||
         (!ai->AllowActivity(DETAILED_MOVE_ACTIVITY) && !ai->HasPlayerNearby(moveToPos, 0.0f)))
     {
         if (!(bot->GetSpeed(MOVE_RUN) > 0.0f)) return false;
         uint32 delay = sServerFacade.GetDistance2d(bot, corpse) / bot->GetSpeed(MOVE_RUN);
         delay = std::min(delay, uint32(10 * MINUTE)); //Cap time to get to corpse at 10 minutes.
 
+        if (quietGhost && delay > BotBackground::ghostSeconds(bot->GetGUIDLow()))
+        {
+            delay = BotBackground::ghostSeconds(bot->GetGUIDLow());
+            BotWindow::Add(BotWindow::GhostTrip);
+        }
         if (deadTime > delay)
         {
             bot->GetMotionMaster()->Clear();
             if (!PlayerbotAI::TeleportSafe(bot, moveToPos.getMapId(), moveToPos.getX(), moveToPos.getY(), moveToPos.getZ(), 0))
                 return false;
+            if (quietGhost) BotWindow::Add(BotWindow::GhostArrived);
             if (bot->isRealPlayer())
                 bot->SendHeartBeat();
         }
@@ -384,13 +391,17 @@ bool SpiritHealerAction::Execute(Event& event)
     shouldTeleportToGY = deadTime > uint32(10 * MINUTE);
 
     // Check if we can teleport to the graveyard when nobody is looking
-    if (!shouldTeleportToGY && BackgroundGhost(ai, bot, event, grave))
+    bool const quietGhost = corpse && corpse->GetMapId()==bot->GetMapId() && BackgroundGhost(ai, bot, event, grave);
+    if (!shouldTeleportToGY && quietGhost)
     {
         // Wait out the journey instead of constructing a full long-distance
         // navmesh route while waiting for the simulated travel time.
         const float speed = bot->GetSpeed(MOVE_RUN);
         if (!(speed > 0.0f)) return false;
-        const float delay = std::min(float(10 * MINUTE), grave.fDist(bot) / speed);
+        float const limit = float(BotBackground::ghostSeconds(bot->GetGUIDLow()));
+        float const travelTime = grave.fDist(bot) / speed;
+        if (travelTime > limit) BotWindow::Add(BotWindow::GhostTrip);
+        const float delay = std::min(limit, travelTime);
         if (deadTime <= delay)
         {
             SetDuration(1000);
@@ -420,6 +431,7 @@ bool SpiritHealerAction::Execute(Event& event)
         bot->GetMotionMaster()->Clear();
         if (!PlayerbotAI::TeleportSafe(bot, grave.getMapId(), grave.getX(), grave.getY(), grave.getZ(), 0))
             return false;
+        if (quietGhost) BotWindow::Add(BotWindow::GhostArrived);
         if (bot->isRealPlayer())
             bot->SendHeartBeat();
         return true;

@@ -340,7 +340,8 @@ bool BuyTabardAction::Execute(Event& event)
 
     TravelTarget* oldTarget = AI_VALUE(TravelTarget*, "travel target");
 
-    if (oldTarget->GetStatus() == TravelStatus::TRAVEL_STATUS_PREPARE)
+    if (oldTarget->GetStatus() == TravelStatus::TRAVEL_STATUS_READY ||
+        oldTarget->GetStatus() == TravelStatus::TRAVEL_STATUS_PREPARE)
         return false;
 
     if (oldTarget->GetStatus() == TravelStatus::TRAVEL_STATUS_TRAVEL)
@@ -358,7 +359,8 @@ bool BuyTabardAction::isUseful()
     if (!bot->GetGuildId() || bot->HasItemCount(5976, 1))
         return false;
     TravelTarget* travel = AI_VALUE(TravelTarget*, "travel target");
-    if (travel->GetStatus() == TravelStatus::TRAVEL_STATUS_PREPARE ||
+    if (travel->GetStatus() == TravelStatus::TRAVEL_STATUS_READY ||
+        travel->GetStatus() == TravelStatus::TRAVEL_STATUS_PREPARE ||
         travel->GetStatus() == TravelStatus::TRAVEL_STATUS_TRAVEL)
         return false;
     if (!ai->HasCheat(BotCheatMask::gold) && bot->GetMoney() < 10000)

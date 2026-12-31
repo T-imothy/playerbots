@@ -4,6 +4,7 @@
 #include "PlayerbotMgr.h"
 #include "PlayerbotAIBase.h"
 #include "BotDecisionClock.h"
+#include "BotBackground.h"
 #include "strategy/AiObjectContext.h"
 #include "strategy/ReactionEngine.h"
 #include "strategy/ExternalEventHelper.h"
@@ -490,7 +491,10 @@ public:
     void CompleteSummonRevival();
 private:
     BotDecisionClock decisionClock;
+    BotBackground::Progress quietProgress;
+    void RecoverQuietMovement();
 public:
+    bool IsQuietWorldBot();
     bool HoldDueMinimalTurn(uint32 now);
     uint32 GetTransitionGeneration() const { return transitionGeneration.load(std::memory_order_acquire); }
     bool IsTransitionContextCurrent(uint32 generation, uint32 mapId, uint32 instanceId) const;
