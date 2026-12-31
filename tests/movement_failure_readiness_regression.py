@@ -18,13 +18,15 @@ using uint32=unsigned;using int32=int;
 struct Unit{float x=0,y=0,z=0;float GetPositionX(){return x;}float GetPositionY(){return y;}float GetPositionZ(){return z;}};
 struct Player:Unit{unsigned power=0;unsigned GetPowerType(){return 0;}unsigned GetPower(unsigned){return power;}unsigned GetShapeshiftForm(){return 0;}};
 struct PlayerbotAI{Player bot;bool move=false;Player*GetBot(){return &bot;}bool CanMove(){return move;}};
-struct Event{};enum ActionResult{ACTION_RESULT_FAILED,ACTION_RESULT_IMPOSSIBLE};
-struct Action{Unit*target=nullptr;virtual ~Action()=default;Unit*GetTarget(){return target;}};
+namespace BotWindow{enum {MaintenanceRetry}; int skipped=0; void Add(int){++skipped;}}
+struct Event{bool quiet=false;};enum ActionResult{ACTION_RESULT_FAILED,ACTION_RESULT_IMPOSSIBLE};
+struct Action{Unit*target=nullptr;virtual ~Action()=default;virtual bool isPossible(){return false;}Unit*GetTarget(){return target;}};
+bool BackgroundMaintenance(PlayerbotAI*,Action*,const Event& e){return e.quiet;}
 struct MovementAction:Action{};
 struct CastSpellAction:Action{bool native=false;bool isPossible(){return native;}};
 bool IsExplicitPlayerCommand(Action*,const Event&){return false;}
 struct WorldTimer{static unsigned getMSTime(){return 100;}};
-struct Engine{PlayerbotAI*ai;struct Failure{unsigned retryAfter=5000;std::string readiness;};std::map<std::string,Failure>actionFailures;
+struct Engine{PlayerbotAI*ai;struct Failure{bool background=false;unsigned retryAfter=5000;std::string readiness;};std::map<std::string,Failure>actionFailures;
  std::string GetFailureKey(Action*,const Event&,ActionResult)const{return "failure";}
  std::string GetFailureReadiness(Action*)const;bool IsFailureBackedOff(Action*,const Event&,ActionResult)const;
  void Remember(Action*a){actionFailures["failure"].readiness=GetFailureReadiness(a);}};
@@ -40,6 +42,12 @@ int main(){PlayerbotAI ai;Unit enemy;Event event;MovementAction reach;reach.targ
  cast.native=true;assert(!engine.IsFailureBackedOff(&cast,event,ACTION_RESULT_IMPOSSIBLE)); // native GCD readiness preserved
  engine.Remember(&cast);ai.bot.power=50;assert(!engine.IsFailureBackedOff(&cast,event,ACTION_RESULT_IMPOSSIBLE));
  Action ordinary;assert(engine.GetFailureReadiness(&ordinary).empty());
+ engine.actionFailures["failure"].background=true;
+ assert(!engine.IsFailureBackedOff(&cast,event,ACTION_RESULT_IMPOSSIBLE));
+ event.quiet=true;cast.native=false;
+ assert(engine.IsFailureBackedOff(&cast,event,ACTION_RESULT_IMPOSSIBLE)&&BotWindow::skipped==1);
+ cast.native=true;assert(!engine.IsFailureBackedOff(&cast,event,ACTION_RESULT_IMPOSSIBLE));
+ event.quiet=false;engine.actionFailures["failure"].background=false;
  engine.Remember(&reach);engine.actionFailures["failure"].retryAfter=99;assert(!engine.IsFailureBackedOff(&reach,event,ACTION_RESULT_FAILED));
  std::cout<<"PASS: actual approach retry readiness follows endpoints/control without removing bounded retry or native spell checks\n";
 }

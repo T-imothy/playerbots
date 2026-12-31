@@ -22,6 +22,8 @@ code = r'''
 #include <stdexcept>
 #include <vector>
 #include "BotTravelWork.h"
+#include "BotBackground.h"
+namespace BotWindow { enum Index{ TravelGraph, TravelFallback }; int counts[2]={}; void Add(Index i){++counts[i];} }
 struct TravelNodeStub { float m_f; int id; float m_g=0; bool open=false; };
 using uint32=unsigned;
 enum {MOVE_RUN};
@@ -32,6 +34,7 @@ struct TravelNodePath {TravelNodePathType getPathType(){return TravelNodePathTyp
 struct TravelNode {bool hasPathTo(TravelNode*){return false;} TravelNodePath* getPathTo(TravelNode*){return nullptr;}};
 struct WorldPosition {
     bool direct = false;
+    float sqDistance2d(WorldPosition) const { return 640000.0f; }
     int getMapId()const{return 0;} bool isInWater()const{return false;}
     float getPathLength(const std::vector<WorldPosition>& p){return float(p.size());}
     std::vector<WorldPosition> getPathFromPath(std::vector<WorldPosition> path, Unit*, int) { return path; }
@@ -40,6 +43,7 @@ struct WorldPosition {
 struct TravelPath {
     int size = 0;
     TravelPath() = default;
+    bool empty() const {return !size;}
     TravelPath(const std::vector<WorldPosition>& path) : size(int(path.size())) {}
 };
 struct { float spellDistance = 30; } sPlayerbotAIConfig;
@@ -102,6 +106,16 @@ int main() {
     const int before = lookups;
     assert(sTravelNodeMap.getFullPath({}, {true}, nullptr).size == 1);
     assert(lookups == before && writerCanAcquire());
+    Unit mover;
+    {
+        BotBackground::Trip trip(&mover);
+        assert(sTravelNodeMap.getFullPath({}, {true}, &mover).size == 2 && writerCanAcquire());
+        assert(lookups==before+1 && BotWindow::counts[BotWindow::TravelGraph]==1);
+        mode=1;
+        assert(sTravelNodeMap.getFullPath({}, {true}, &mover).size == 1 && writerCanAcquire());
+        assert(lookups==before+2 && BotWindow::counts[BotWindow::TravelFallback]==1);
+    }
+    assert(sTravelNodeMap.getFullPath({}, {true}, &mover).size == 1 && lookups==before+2);
     std::cout << "PASS: mutable route costs, ties, exact removal, reopen; lock release on empty, success and exceptions\n";
 }
 '''.replace('__FULL_PATH__', full_path)
