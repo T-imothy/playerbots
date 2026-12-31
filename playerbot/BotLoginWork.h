@@ -47,15 +47,11 @@ struct Metrics
 struct Work
 {
     Metrics metrics;
-    // A burst of cold map entries can consume the whole tick even for a
-    // single login. Let the normal FIFO make progress during recovery.
-    unsigned recovery = 0;
-    void completed(uint32_t us)
-    {
-        if (us >= 100000) recovery = 4;
-        else if (us >= 50000) recovery = std::max(recovery, 2u);
-        else if (recovery) --recovery;
-    }
+    // A cold callback already exhausts the 44 ms idle budget. After that
+    // let one normal admission finish before spending spare time again.
+    // Repeated slow admissions keep the brake on. Never delay the player queue.
+    bool recovery = false;
+    void completed(uint32_t us) { recovery = us >= 50000; }
     bool filling = false, finished = false, paused = false;
     uint32_t lastReport = 0, lastSlow = 0;
     // Never keep a Player*, WorldSession* or AI pointer across a world tick.

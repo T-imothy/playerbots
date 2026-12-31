@@ -3,6 +3,7 @@
 #include <atomic>
 #include "PlayerbotMgr.h"
 #include "PlayerbotAIBase.h"
+#include "BotDecisionClock.h"
 #include "strategy/AiObjectContext.h"
 #include "strategy/ReactionEngine.h"
 #include "strategy/ExternalEventHelper.h"
@@ -487,6 +488,10 @@ public:
 	void HandleTeleportAck();
     void QueueSummonRevival(uint32 mapId, float x, float y, float z, uint32 instanceId = 0);
     void CompleteSummonRevival();
+private:
+    BotDecisionClock decisionClock;
+public:
+    bool HoldDueMinimalTurn(uint32 now);
     uint32 GetTransitionGeneration() const { return transitionGeneration.load(std::memory_order_acquire); }
     bool IsTransitionContextCurrent(uint32 generation, uint32 mapId, uint32 instanceId) const;
     static void RecordDiscardedTransitionWork();
