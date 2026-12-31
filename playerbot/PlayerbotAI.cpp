@@ -3416,6 +3416,14 @@ void PlayerbotAI::ChangeEngine(BotState type)
 }
 
 
+bool PlayerbotAI::HoldDueMinimalTurn(uint32 now)
+{
+    const auto hold = decisionClock.hold(now, GetTransitionGeneration());
+    if (hold == BotDecisionClock::Hold::Begin) BotWindow::Add(BotWindow::DecisionHeld);
+    if (hold == BotDecisionClock::Hold::Expired) BotWindow::Add(BotWindow::DecisionExpired);
+    return hold == BotDecisionClock::Hold::Begin || hold == BotDecisionClock::Hold::Keep;
+}
+
 void PlayerbotAI::DoNextAction(bool min)
 {
     if (!bot->IsInWorld() || bot->IsBeingTeleported() || (GetMaster() && GetMaster()->IsBeingTeleported()))
@@ -3452,6 +3460,18 @@ void PlayerbotAI::DoNextAction(bool min)
 
     bool minimal = !AllowActivity();
 
+    // The engine can still be in restricted mode on a scheduled map turn.
+    // Only count ordinary background opportunities, not combat or controlled bots.
+    bool const background = !minimal && !HasRealPlayerMaster() && !bot->IsInCombat() &&
+        !bot->InBattleGround() && !bot->InBattleGroundQueue() && bot->GetMap() &&
+        bot->GetMap()->IsContinent() && !bot->IsTaxiFlying() && bot->IsAlive();
+    auto const decision = decisionClock.observe(WorldTimer::getMSTime(), GetTransitionGeneration(), background, min);
+    if (background)
+    {
+        BotWindow::Add(min ? BotWindow::EligibleMinimal : BotWindow::EligibleFull);
+        if (decision.served) BotWindow::Add(BotWindow::DecisionServed);
+        BotWindow::Peak(BotWindow::DecisionGapMs, decision.gap);
+    }
     currentEngine->DoNextAction(NULL, 0, (minimal || min), bot->IsTaxiFlying());
 
     if (!bot->IsInWorld()) //Teleport out of bg

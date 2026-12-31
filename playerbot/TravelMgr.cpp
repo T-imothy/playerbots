@@ -1,4 +1,6 @@
 #include "playerbot/TravelMgr.h"
+#include "playerbot/BotStartupPoint.h"
+#include <chrono>
 #include <sstream>
 #include <ctime>
 #include <cstdio>
@@ -1166,7 +1168,7 @@ int32 TravelMgr::GetAreaLevel(uint32 area_id)
 
     for (auto& creaturePair : WorldPosition().getCreaturesNear())
     {
-        if (WorldPosition(creaturePair).GetArea() != area)
+        if (BotStartup::StaticPoint(creaturePair).GetArea() != area)
             continue;
 
         CreatureData const cData = creaturePair->second;
@@ -1325,6 +1327,27 @@ void TravelMgr::SetMobAvoidAreaMap(uint32 mapId)
     }
 }
 
+namespace
+{
+    // A single pass over the already-built snapshot replaces one full copy
+    // and scan for each DBC map. Retain the existing single-map entry point.
+    template<class Grids>
+    void IndexPopulatedGrids(Grids& grids, EntryGuidps const& entries, int32 only = -1)
+    {
+        sLog.outString("Finding populated grids.");
+        for (auto const& bucket : entries)
+            for (auto const& point : bucket.second)
+            {
+                uint32 const map = point.getMapId();
+                if (map >= std::size(grids) || (only >= 0 && map != uint32(only)) ||
+                    !sMapStore.LookupEntry(map)) continue;
+                auto const grid = point.getGridPair();
+                if (grid.x_coord < std::size(grids[map]) && grid.y_coord < std::size(grids[map][0]))
+                    grids[map][grid.x_coord][grid.y_coord] = true;
+            }
+    }
+}
+
 void TravelMgr::LoadQuestTravelTable(bool includeQuests)
 {
     if (!sTravelMgr.destinationMap.empty())
@@ -1466,6 +1489,8 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
 
     sLog.outString("Loading Explore locations.");
 
+    auto const exploreStart = std::chrono::steady_clock::now();
+    uint32 explored = 0;
     //Explore points
     for (auto& creatureDataPair : WorldPosition().getCreaturesNear())
     {
@@ -1476,6 +1501,9 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
         if (!point.isValid())
             continue;
 
+        // Use the same exact-coordinate terrain index as EntryGuidpsValue.
+        // Keep the complete explore population, including event-only spawns.
+        point.setAreaFlag(static_cast<int16>(BotStartup::StaticArea(point)));
         AreaTableEntry const* area = point.GetArea();
        
         if (!area)
@@ -1484,7 +1512,7 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
         if (!area->exploreFlag)
             continue;
 
-        point.FetchArea();
+        ++explored;
 
         pointsMap.insert_or_assign(point.GetRawValue(), point);
 
@@ -1492,7 +1520,11 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
         loc->AddPoint(&pointsMap.at(point.GetRawValue()));
     }
 
-    GetPopulatedGrids();
+    auto const gridStart = std::chrono::steady_clock::now();
+    IndexPopulatedGrids(populatedGrids, guidpMap);
+    sLog.outPerformance("BOT_STARTUP_GRID explored=%u explore_ms=%u index_ms=%u",
+        explored, uint32(std::chrono::duration_cast<std::chrono::milliseconds>(gridStart-exploreStart).count()),
+        uint32(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-gridStart).count()));
 
     //Analyse log files
     if (sPlayerbotAIConfig.hasLog("log_analysis.csv"))
@@ -2400,37 +2432,13 @@ void TravelMgr::LoadQuestTravelTable(bool includeQuests)
 
 void TravelMgr::GetPopulatedGrids()
 {
-    sLog.outString("Finding populated grids.");
-
-    BarGoLink bar(sMapStore.GetNumRows());      
-
-    for (uint32 i = 0; i < sMapStore.GetNumRows(); ++i)
-    {
-        bar.step();
-
-        if (!sMapStore.LookupEntry(i))
-            continue;
-
-        uint32 mapId = sMapStore.LookupEntry(i)->MapID;
-
-        GetPopulatedGrids(mapId);
-    }
+    IndexPopulatedGrids(populatedGrids, GAI_VALUE(EntryGuidps, "entry guidps"));
 }
 
 void TravelMgr::GetPopulatedGrids(uint32 mapId)
 {
-    EntryGuidps guidpMap = GAI_VALUE(EntryGuidps, "entry guidps");
-
-    for (auto& [entry, guidPs] : guidpMap)
-    {
-        for (auto& guidP : guidPs)
-        {
-            if (guidP.getMapId() == mapId)
-            {
-                populatedGrids[guidP.getMapId()][guidP.getGridPair().x_coord][guidP.getGridPair().y_coord] = true;
-            }
-        }
-    }
+    if (mapId < std::size(populatedGrids))
+        IndexPopulatedGrids(populatedGrids, GAI_VALUE(EntryGuidps, "entry guidps"), int32(mapId));
 }
 
 uint32 TravelMgr::GetFishZone(const AsyncGuidPosition& pos) const

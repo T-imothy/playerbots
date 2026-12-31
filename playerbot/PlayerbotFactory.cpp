@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotFactory.h"
+#include "playerbot/BotStartupPoint.h"
 
 #include "Server/SQLStorages.h"
 #include "Entities/ItemPrototype.h"
@@ -94,7 +95,7 @@ void PlayerbotFactory::Init()
         if (!taxiNode)
             continue;
 
-        WorldPosition taxiPosition(taxiNode);
+        BotStartup::StaticPoint taxiPosition(taxiNode);
 
         if (!taxiPosition.isOverworld())
             continue;
